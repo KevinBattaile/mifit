@@ -1084,6 +1084,12 @@ void MIMainWindow::createDockWindows()
     // add rama plot
     QWidget *graphwin = RamaPlotMgr::instance()->getGraphWin();
     ramaDock = AddAsDockWidget(graphwin, "Ramachandran plot", Qt::BottomDockWidgetArea);
+    connect(ramaDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible && currentMIGLWidget())
+        {
+            currentMIGLWidget()->updateRamachandranPlot();
+        }
+    });
 #endif
 
     //add Models tree

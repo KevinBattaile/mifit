@@ -38,8 +38,8 @@ GraphWindow::GraphWindow(QWidget *parent)
     miny = asplib::GR_AUTO;
     maxy = asplib::GR_AUTO;
     graphstyle = 0;
-    bigFont = QFont();
-    bigFont.setWeight(QFont::Light);
+    bigFont = QFont("Sans Serif", 9);
+    bigFont.setWeight(QFont::Normal);
     rubber_x1 = rubber_x2 = rubber_y1 = rubber_y2 = 0.0f;
     _last_close_id = -1;
 
@@ -384,6 +384,15 @@ static void stringSplit(std::string str, std::string delim, std::vector<std::str
 namespace {
 static float s_graphColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 
+struct GraphTextItem {
+    float x;
+    float y;
+    QString text;
+    QColor color;
+    QFont font;
+};
+static std::vector<GraphTextItem> s_graphTexts;
+
 static void setGraphColor(float r, float g, float b)
 {
     s_graphColor[0] = r;
@@ -443,23 +452,19 @@ static void drawGraphRect(float x1, float y1, float x2, float y2, bool outline =
 
 void GraphWindow::myRenderText(int x, int y, const QString &str, const QFont &font, int /*listBase*/)
 {
-    Q_UNUSED(x);
-    Q_UNUSED(y);
-    Q_UNUSED(str);
-    Q_UNUSED(font);
+    myRenderText(static_cast<double>(x), static_cast<double>(y), 0.0, str, font);
 }
 
 void GraphWindow::myRenderText(double x, double y, double z, const QString &str, const QFont &font,
                                int /*listBase*/)
 {
-    Q_UNUSED(x);
-    Q_UNUSED(y);
-    Q_UNUSED(z);
-    Q_UNUSED(str);
-    Q_UNUSED(font);
+    if (str.isEmpty())
+    {
+        return;
+    }
+    QColor col = QColor::fromRgbF(s_graphColor[0], s_graphColor[1], s_graphColor[2], s_graphColor[3]);
+    s_graphTexts.push_back({static_cast<float>(x), static_cast<float>(y), str, col, font});
 }
-
-
 
 void GraphWindow::DrawMultiLineString(float x, float y, const std::string &c)
 {
@@ -472,7 +477,7 @@ void GraphWindow::DrawMultiLineString(float x, float y, const std::string &c)
     int lineSpacing = Theight(bigFont);
     for (unsigned int i = 0; i < results.size(); ++i)
     {
-        myRenderText(x, y, 0.0, results[i].c_str());
+        myRenderText(x, y, 0.0, QString::fromStdString(results[i]), bigFont);
         y += lineSpacing;
     }
 }
@@ -505,7 +510,7 @@ void drawCircle (int x, int y, int r)
 #define DashLine(a, b, c, d) { Line((a), (b), (c), (d)); }
 #define DotLine(a, b, c, d)  { Line((a), (b), (c), (d)); }
 
-#define Label(a, b, c) {Line((a), (b)+8, (a), (b)+14); String((a), (b)+14, (c));}
+#define Label(a, b, c) {Line((a), (b)+8, (a), (b)+14); String((a), (b)+14+fheight, (c));}
 
 #define Cross(a, b)      {Line((a)-5, (b), (a)+5, (b)); Line((a), (b)-5, (a), (b)+5);}
 #define SmallCross(a, b) {Line((a)-3, (b), (a)+3, (b)); Line((a), (b)-3, (a), (b)+3);}
@@ -521,7 +526,7 @@ void GraphWindow::paintGL()
 {
     if (!isVisible())
         return;
-
+    s_graphTexts.clear();
     char buff[200];
     int xorigin, yorigin, xend, yend;
     float xint, yint, x1, y1, x2, y2;
@@ -778,8 +783,22 @@ void GraphWindow::paintGL()
         setGraphColor(0.0f, 0.0f, 0.0f);
 
         /* draw any curve labels */
+	float yStart = yorigin + 2.5f * fheight;
+        float rowStep = fheight * 1.5f;
+        int rowsPerCol = 1;
+        while (yStart + rowsPerCol * rowStep <= y - fheight)
+        {
+            ++rowsPerCol;
+        }
+        int numCols = ((int)curvelabel.size() + rowsPerCol - 1) / rowsPerCol;
+        if (numCols < 2)
+        {
+            numCols = 2;
+        }
+        float colStep = (xend - xorigin) / (float)numCols;
+
         x1 = xorigin;
-        y1 = yorigin+2.5*fheight;
+        y1 = yStart;
 
         for (i = 0; (unsigned int)i < curvelabel.size(); i++)
         {
@@ -823,18 +842,18 @@ void GraphWindow::paintGL()
                 x3 = x1+8;
                 y3 = y1+fheight/4.0;
                 String(x3, y3, curvelabel[i].label);
-                y1 += fheight*3/2;
+                y1 += rowStep;
                 if (y1 > y-fheight)
                 {
-                    x1 += (xend-xorigin)/2.0;
-                    y1 = yorigin+2.5*fheight;
+                    x1 += colStep;
+                    y1 = yStart;
                 }
             }
         }
 
 
         // rubber band
-        if (rubber_x1 != rubber_x2 && rubber_y1 != rubber_y2)
+	if (rubber_x1 != rubber_x2 && rubber_y1 != rubber_y2)
         {
             setGraphColor(0.5f, 0.5f, 0.5f);
 
@@ -844,5 +863,19 @@ void GraphWindow::paintGL()
             y2 = yorigin + (rubber_y2 - ymin)*yint;
             drawGraphRect(x1, y1, x2, y2, true);
         }
+    }
+
+    if (!s_graphTexts.empty())
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+        for (const GraphTextItem &item : s_graphTexts)
+        {
+            painter.setPen(item.color);
+            painter.setFont(item.font);
+            painter.drawText(QPointF(item.x, item.y), item.text);
+        }
+        painter.end();
+        s_graphTexts.clear();
     }
 }

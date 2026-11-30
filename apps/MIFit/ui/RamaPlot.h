@@ -78,8 +78,8 @@ private:
     GraphWindow *_gw;
     chemlib::MIMoleculeBase *_mol;
     chemlib::Residue *_focusres;
-    RamaDataBase *ramadat[8];
-    GraphColor cols[4];
+    RamaDataBase *ramadat[12];
+    GraphColor cols[6];
     std::string _modelname;
     unsigned int contour_end;
     MIGLWidget *_view;

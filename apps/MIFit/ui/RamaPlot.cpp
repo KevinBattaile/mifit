@@ -16,7 +16,7 @@
 
 
 
-static RichardsonRamaData richardson_ramadata[8];
+static RichardsonRamaData richardson_ramadata[RamaPlotType::Count * 2];
 static OrigRamaData orig_ramadat[1];
 
 using namespace chemlib;
@@ -83,17 +83,29 @@ RichardsonRamaData::RichardsonRamaData(unsigned int type, bool preferred)
             _y = richardson_gly_preferred_y;
             _seg_count = richardson_gly_preferred_sizes;
             break;
-        case RamaPlotType::Pro:
-            _line_count = sizeof(richardson_pro_preferred_x)/sizeof(float*);
-            _x = richardson_pro_preferred_x;
-            _y = richardson_pro_preferred_y;
-            _seg_count = richardson_pro_preferred_sizes;
+        case RamaPlotType::TransPro:
+            _line_count = sizeof(richardson_transpro_preferred_x)/sizeof(float*);
+            _x = richardson_transpro_preferred_x;
+            _y = richardson_transpro_preferred_y;
+            _seg_count = richardson_transpro_preferred_sizes;
+            break;
+        case RamaPlotType::CisPro:
+            _line_count = sizeof(richardson_cispro_preferred_x)/sizeof(float*);
+            _x = richardson_cispro_preferred_x;
+            _y = richardson_cispro_preferred_y;
+            _seg_count = richardson_cispro_preferred_sizes;
             break;
         case RamaPlotType::PrePro:
             _line_count = sizeof(richardson_prepro_preferred_x)/sizeof(float*);
             _x = richardson_prepro_preferred_x;
             _y = richardson_prepro_preferred_y;
             _seg_count = richardson_prepro_preferred_sizes;
+            break;
+        case RamaPlotType::IleVal:
+            _line_count = sizeof(richardson_ileval_preferred_x)/sizeof(float*);
+            _x = richardson_ileval_preferred_x;
+            _y = richardson_ileval_preferred_y;
+            _seg_count = richardson_ileval_preferred_sizes;
             break;
         default:
             _line_count = 0;
@@ -117,11 +129,17 @@ RichardsonRamaData::RichardsonRamaData(unsigned int type, bool preferred)
             _y = richardson_gly_allowed_y;
             _seg_count = richardson_gly_allowed_sizes;
             break;
-        case RamaPlotType::Pro:
-            _line_count = sizeof(richardson_pro_allowed_x)/sizeof(float*);
-            _x = richardson_pro_allowed_x;
-            _y = richardson_pro_allowed_y;
-            _seg_count = richardson_pro_allowed_sizes;
+        case RamaPlotType::TransPro:
+            _line_count = sizeof(richardson_transpro_allowed_x)/sizeof(float*);
+            _x = richardson_transpro_allowed_x;
+            _y = richardson_transpro_allowed_y;
+            _seg_count = richardson_transpro_allowed_sizes;
+            break;
+        case RamaPlotType::CisPro:
+            _line_count = sizeof(richardson_cispro_allowed_x)/sizeof(float*);
+            _x = richardson_cispro_allowed_x;
+            _y = richardson_cispro_allowed_y;
+            _seg_count = richardson_cispro_allowed_sizes;
             break;
         case RamaPlotType::PrePro:
             _line_count = sizeof(richardson_prepro_allowed_x)/sizeof(float*);
@@ -129,15 +147,19 @@ RichardsonRamaData::RichardsonRamaData(unsigned int type, bool preferred)
             _y = richardson_prepro_allowed_y;
             _seg_count = richardson_prepro_allowed_sizes;
             break;
+        case RamaPlotType::IleVal:
+            _line_count = sizeof(richardson_ileval_allowed_x)/sizeof(float*);
+            _x = richardson_ileval_allowed_x;
+            _y = richardson_ileval_allowed_y;
+            _seg_count = richardson_ileval_allowed_sizes;
+            break;
         default:
             _line_count = 0;
             _seg_count = 0;
             break;
-
         }
     }
 }
-
 unsigned int RichardsonRamaData::region(float phi, float psi)
 {
     if (MIIsNan(phi) || MIIsNan(psi))
@@ -158,11 +180,17 @@ unsigned int RichardsonRamaData::region(float phi, float psi)
     case RamaPlotType::Gly:
         retval = richardson_gly_data[j][i];
         break;
-    case RamaPlotType::Pro:
-        retval = richardson_pro_data[j][i];
+    case RamaPlotType::TransPro:
+        retval = richardson_transpro_data[j][i];
+        break;
+    case RamaPlotType::CisPro:
+        retval = richardson_cispro_data[j][i];
         break;
     case RamaPlotType::PrePro:
         retval = richardson_prepro_data[j][i];
+        break;
+    case RamaPlotType::IleVal:
+        retval = richardson_ileval_data[j][i];
         break;
     default:
         retval = ' ';
@@ -277,7 +305,7 @@ void RamaPlotMgr::GraphResidue(ResidueListIterator prev,
                                ResidueListIterator next,
                                int replace)
 {
-    MIAtom *N, *C, *CA, *Nnext, *Cprev;
+    MIAtom *N, *C, *CA, *Nnext, *Cprev, *CAprev;
     unsigned int typ = 0;
     char buf[2000];
 
@@ -291,6 +319,7 @@ void RamaPlotMgr::GraphResidue(ResidueListIterator prev,
     C = NULL;
     Nnext = NULL;
     Cprev = NULL;
+    CAprev = NULL;
     for (int i = 0; i < res->atomCount(); i++)
     {
         if (!strcmp(res->atom(i)->name(), "N"))
@@ -311,6 +340,10 @@ void RamaPlotMgr::GraphResidue(ResidueListIterator prev,
         if (!strcmp(prev->atom(i)->name(), "C"))
         {
             Cprev = prev->atom(i);
+        }
+	if (!strcmp(prev->atom(i)->name(), "CA"))
+        {
+            CAprev = prev->atom(i);
         }
     }
     for (int i = 0; i < next->atomCount(); i++)
@@ -334,17 +367,31 @@ void RamaPlotMgr::GraphResidue(ResidueListIterator prev,
         if (strcmp(res->type().c_str(), "GLY") == 0)
         {
             typ = RamaPlotType::Gly;
+	    isgly = true;
         }
         else if (strcmp(res->type().c_str(), "PRO") == 0)
         {
-            typ = RamaPlotType::Pro;
+            bool is_cis = false;
+            if (CAprev)
+            {
+                float omega = CalcAtomTorsion(CAprev, Cprev, N, CA);
+                if (!MIIsNan(omega) && fabs(omega) <= 30.0f)
+                {
+                    is_cis = true;
+                }
+            }
+            typ = is_cis ? RamaPlotType::CisPro : RamaPlotType::TransPro;
         }
         else if (strcmp(next->type().c_str(), "PRO") == 0)
         {
             typ = RamaPlotType::PrePro;
         }
+        else if (strcmp(res->type().c_str(), "ILE") == 0
+                 || strcmp(res->type().c_str(), "VAL") == 0)
+        {
+            typ = RamaPlotType::IleVal;
+        }
         region = ramadat[typ]->region(x, y);
-
         switch (region)
         {
         case 0:
@@ -425,28 +472,27 @@ void RamaPlotMgr::SetShowAllowed(bool state)
 void RamaPlotMgr::CreateContours()
 {
     _gw->graph_clear();
-
     // set up data classes
     unsigned int PLOT_TYPE_MAX;
-    for (unsigned int i = 0; i < 4; ++i)
+    for (unsigned int i = 0; i < RamaPlotType::Count; ++i)
     {
         richardson_ramadata[i] = RichardsonRamaData(i, true);
     }
-    for (unsigned int i = 4; i < 8; ++i)
+    for (unsigned int i = RamaPlotType::Count; i < RamaPlotType::Count * 2; ++i)
     {
-        richardson_ramadata[i] = RichardsonRamaData(i-4, false);
+        richardson_ramadata[i] = RichardsonRamaData(i - RamaPlotType::Count, false);
     }
     orig_ramadat[0] = OrigRamaData();
 
-    PLOT_TYPE_MAX = 4;
+    PLOT_TYPE_MAX = RamaPlotType::Count;
     for (unsigned int i = 0; i < PLOT_TYPE_MAX; ++i)
     {
         ramadat[i] = &richardson_ramadata[i];
     }
     if (show_allowed)
     {
-        PLOT_TYPE_MAX = 8;
-        for (unsigned int i = 4; i < PLOT_TYPE_MAX; ++i)
+        PLOT_TYPE_MAX = RamaPlotType::Count * 2;
+        for (unsigned int i = RamaPlotType::Count; i < PLOT_TYPE_MAX; ++i)
         {
             ramadat[i] = &richardson_ramadata[i];
         }
@@ -463,14 +509,15 @@ void RamaPlotMgr::CreateContours()
         {
             for (unsigned int seg = 0; seg < ramadat[typ]->NumSegs(line)-1; ++seg)
             {
-                _gw->graph_point(ramadat[typ]->X(line, seg), ramadat[typ]->Y(line, seg), 0, cols[typ%4], (typ < 4 ? 2 : 1));
+                _gw->graph_point(ramadat[typ]->X(line, seg), ramadat[typ]->Y(line, seg), 0,
+                                 cols[typ % RamaPlotType::Count], (typ < RamaPlotType::Count ? 2 : 1));
             }
             contour_end = _gw->graph_point(ramadat[typ]->X(line, ramadat[typ]->NumSegs(line)-1),
                                            ramadat[typ]->Y(line, ramadat[typ]->NumSegs(line)-1),
-                                           asplib::GR_BREAK, cols[typ%4], (typ < 4 ? 2 : 1));
+                                           asplib::GR_BREAK, cols[typ % RamaPlotType::Count],
+                                           (typ < RamaPlotType::Count ? 2 : 1));
         }
     }
-
 
     //draw labels, etc
     _gw->graph_xlabel("Phi");
@@ -480,10 +527,12 @@ void RamaPlotMgr::CreateContours()
     _gw->graph_ydivisions(6);
     _gw->graph_xminor(6);
     _gw->graph_yminor(6);
-    _gw->graph_curvelabel(1, "General", asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[0]);
-    _gw->graph_curvelabel(2, "Glycine", asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[1]);
-    _gw->graph_curvelabel(3, "Proline", asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[2]);
-    _gw->graph_curvelabel(4, "Pre-Proline", asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[3]);
+    _gw->graph_curvelabel(1, "General",   asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[RamaPlotType::General]);
+    _gw->graph_curvelabel(2, "Glycine",   asplib::GR_SMALLCROSS|asplib::GR_BREAK, cols[RamaPlotType::Gly]);
+    _gw->graph_curvelabel(3, "Trans-Pro", asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[RamaPlotType::TransPro]);
+    _gw->graph_curvelabel(4, "Cis-Pro",   asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[RamaPlotType::CisPro]);
+    _gw->graph_curvelabel(5, "Pre-Pro",   asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[RamaPlotType::PrePro]);
+    _gw->graph_curvelabel(6, "Ile/Val",   asplib::GR_SMALLCIRCLE|asplib::GR_BREAK, cols[RamaPlotType::IleVal]);
 }
 
 void RamaPlotMgr::ClearData()
@@ -660,7 +709,8 @@ RamaPlotMgr::RamaPlotMgr(bool allowed)
     _last_mouseover_id = -1;
 
     // init contour colors
-    for (unsigned int typ = 0; typ < 4; ++typ)
+    // init contour colors
+    for (unsigned int typ = 0; typ < RamaPlotType::Count; ++typ)
     {
         switch (typ)
         {
@@ -668,17 +718,22 @@ RamaPlotMgr::RamaPlotMgr(bool allowed)
             cols[typ] = GraphColor(255, 0, 128);
             break;
         case RamaPlotType::Gly:
-            cols[typ] = GraphColor(0, 255, 0);
+            cols[typ] = GraphColor(0, 145, 0);
             break;
-        case RamaPlotType::Pro:
+        case RamaPlotType::TransPro:
             cols[typ] = GraphColor(0, 0, 255);
             break;
+        case RamaPlotType::CisPro:
+            cols[typ] = GraphColor(160, 32, 240);
+            break;
         case RamaPlotType::PrePro:
-            cols[typ] = GraphColor(0, 255, 255);
+            cols[typ] = GraphColor(0, 140, 165);
+            break;
+        case RamaPlotType::IleVal:
+            cols[typ] = GraphColor(255, 165, 0);
             break;
         }
     }
-
     _gw = new GraphWindow(MIMainWindow::instance());
 
     connect(_gw, SIGNAL(mouseOver(int)), this, SLOT(handleMouseOver(int)));
