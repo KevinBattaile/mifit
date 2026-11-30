@@ -164,51 +164,62 @@ unsigned int RichardsonRamaData::region(float phi, float psi)
 {
     if (MIIsNan(phi) || MIIsNan(psi))
         return 0;
-    if (fabs(phi) > 180.0 || fabs(psi) > 180.0)
-    {
+    if (fabs(phi) > 180.0f || fabs(psi) > 180.0f)
         return 0;
-    }
-    int i = (int)((phi+180.0f)/2.0f)%180;
-    int j = (int)((-psi+180.0f)/2.0f)%180;
-    char retval;
 
+    const float (*grid)[180] = NULL;
+    float allow_cut = 0.0010f;
     switch (_type)
     {
     case RamaPlotType::General:
-        retval = richardson_general_data[j][i];
+        grid = richardson_general_grid;
+        allow_cut = 0.0005f;
         break;
     case RamaPlotType::Gly:
-        retval = richardson_gly_data[j][i];
+        grid = richardson_gly_grid;
+        allow_cut = 0.0010f;
         break;
     case RamaPlotType::TransPro:
-        retval = richardson_transpro_data[j][i];
+        grid = richardson_transpro_grid;
+        allow_cut = 0.0010f;
         break;
     case RamaPlotType::CisPro:
-        retval = richardson_cispro_data[j][i];
+        grid = richardson_cispro_grid;
+        allow_cut = 0.0020f;
         break;
     case RamaPlotType::PrePro:
-        retval = richardson_prepro_data[j][i];
+        grid = richardson_prepro_grid;
+        allow_cut = 0.0010f;
         break;
     case RamaPlotType::IleVal:
-        retval = richardson_ileval_data[j][i];
+        grid = richardson_ileval_grid;
+        allow_cut = 0.0010f;
         break;
     default:
-        retval = ' ';
-        break;
+        return 0;
     }
 
-    switch (retval)
-    {
-    case ' ': return 0;
-        break;
-    case 'x': return 1;
-        break;
-    case 'X': return 2;
-        break;
-    }
+    float u = (phi + 179.0f) * 0.5f;
+    float v = (psi + 179.0f) * 0.5f;
+    int i0 = (int)floorf(u);
+    int j0 = (int)floorf(v);
+    float du = u - i0;
+    float dv = v - j0;
+
+    int idx0 = ((i0 % 180) + 180) % 180;
+    int idx1 = (idx0 + 1) % 180;
+    int jdx0 = ((j0 % 180) + 180) % 180;
+    int jdx1 = (jdx0 + 1) % 180;
+
+    float val = (1.0f - dv) * ((1.0f - du) * grid[jdx0][idx0] + du * grid[jdx0][idx1])
+              + dv          * ((1.0f - du) * grid[jdx1][idx0] + du * grid[jdx1][idx1]);
+
+    if (val >= 0.02f)
+        return 2;
+    if (val >= allow_cut)
+        return 1;
     return 0;
 }
-
 void RamaPlotMgr::handleKeyPress(int keycode, bool shift)
 {
     if (!_view || !Monomer::isValid(_focusres) || !_view->IsFitting())
@@ -354,7 +365,8 @@ void RamaPlotMgr::GraphResidue(ResidueListIterator prev,
         }
     }
 
-    if (N && C && CA && Cprev && Nnext)
+    if (N && C && CA && Cprev && Nnext
+        && Cprev->distance(N) <= 2.5 && C->distance(Nnext) <= 2.5)
     {
         /* found all the atoms needed */
         float x = CalcAtomTorsion(Cprev, N, CA, C);
@@ -395,29 +407,25 @@ void RamaPlotMgr::GraphResidue(ResidueListIterator prev,
         switch (region)
         {
         case 0:
-            symbol = asplib::GR_SMALLBOX;
+            symbol = isgly ? asplib::GR_CROSS : asplib::GR_BOX;
             break;
         case 1:
-            symbol = asplib::GR_SMALLBOX;
+            symbol = isgly ? asplib::GR_SMALLCROSS : asplib::GR_SMALLBOX;
             break;
         case 2:
-            symbol = asplib::GR_SMALLCIRCLE;
+            symbol = isgly ? asplib::GR_SMALLCROSS : asplib::GR_SMALLCIRCLE;
             break;
         default:
             symbol = asplib::GR_POINT;
             break;
         }
 
-        if (isgly)
-        {
-            symbol = asplib::GR_SMALLCROSS;
-        }
-
         // set or update point on graph
         int ip = 0;
         if (replace == -1)
         {
-            ip = _gw->graph_point(x, y, asplib::GR_BREAK | symbol, res, cols[typ]);
+            GraphColor ptcol = (region == 0) ? GraphColor(220, 0, 0) : cols[typ];
+	    ip = _gw->graph_point(x, y, asplib::GR_BREAK | symbol, res, ptcol);
         }
         else
         {

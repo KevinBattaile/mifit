@@ -99,7 +99,7 @@ void GraphWindow::finishMouseEvent(QMouseEvent *evt, float fx, float fy)
     std::vector<unsigned int> close_ids;
     for (unsigned int i = 0; i < data.size(); ++i)
     {
-        if (data[i].flag & (asplib::GR_SMALLBOX | asplib::GR_SMALLCIRCLE))
+        if (data[i].flag & (asplib::GR_SMALLBOX | asplib::GR_SMALLCIRCLE | asplib::GR_SMALLCROSS | asplib::GR_BOX | asplib::GR_CROSS))
         {
             if (fabs(fx-data[i].x) < 5 && fabs(fy-data[i].y) < 5)
             {

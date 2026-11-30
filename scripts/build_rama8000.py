@@ -230,20 +230,19 @@ def write_rama_header(data_dir: Path, out_path: Path):
         grid = load_grid(path)
         grids[cname] = (grid, fav_cut, allow_cut)
 
-        # 180x180 lookup table: row 0 = psi +179, row 179 = psi -179
-        out.append(f"static const char *richardson_{cname}_data[180] = {{")
-        for j in range(179, -1, -1):
-            row_chars = []
-            for i in range(180):
-                v = grid[j][i]
-                if v >= fav_cut:
-                    row_chars.append("X")
-                elif v >= allow_cut:
-                    row_chars.append("x")
-                else:
-                    row_chars.append(" ")
-            comma = "," if j > 0 else ""
-            out.append(f'    "{"".join(row_chars)}"{comma}')
+        # 180x180 lookup table: row 0 = psi -179, row 179 = psi +179
+        def fmt_float(v: float) -> str:
+            if v == 0.0:
+                return "0.0f"
+            s = f"{v:.6g}"
+            if "." not in s and "e" not in s and "E" not in s:
+                s += ".0"
+            return f"{s}f"
+        out.append(f"static const float richardson_{cname}_grid[180][180] = {{")
+        for j in range(180):
+            row_vals = ", ".join(fmt_float(grid[j][i]) for i in range(180))
+            comma = "," if j < 179 else ""
+            out.append(f"    {{{row_vals}}}{comma}")
         out.append("};")
         out.append("")
 
