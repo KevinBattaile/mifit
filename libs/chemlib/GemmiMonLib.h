@@ -67,11 +67,13 @@ bool IsMonomerCifFile(const std::string &path);
 
 /**
  * Finds a monomer library directory: preference dir, $CLIBD_MON,
- * $CCP4/lib/data/monomers, $MMTBX_CCP4_MONOMER_LIB, Phenix chem_data
- * (mon_lib / geostd), then molimage_home/data/monomers.
+ * $CCP4/lib/data/monomers then molimage_home/data/monomers. 
  * Returns an empty string if none is found.
  */
 std::string FindMonomerLibrary(const std::string &pref_dir, const std::string &molimage_home);
+
+std::vector<std::string> FindMonomerLibraries(const std::string &pref_dir,
+                                              const std::string &molimage_home);
 
 /**
  * Returns the path of the monomer file for a code in a CCP4 (<x>/CODE.cif) or

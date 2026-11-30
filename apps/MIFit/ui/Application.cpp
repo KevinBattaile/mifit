@@ -740,18 +740,21 @@ void Application::LoadDictionary()
     geomrefiner->dict.LoadDefaultDictionary(
         Application::instance()->getDictionary().c_str(),
         Application::instance()->MolimageHome.c_str());
-    const std::string monlib = chemlib::FindMonomerLibrary(
+    const std::vector<std::string> monlibs = chemlib::FindMonomerLibraries(
         Application::instance()->XFitMonLibDir,
         Application::instance()->MolimageHome);
-    if (monlib.empty())
+    if (monlibs.empty())
     {
         Logger::log("Monomer library: none found");
     }
     else
     {
-        Logger::log("Monomer library: %s", monlib.c_str());
+        for (size_t i = 0; i < monlibs.size(); ++i)
+        {
+            Logger::log("Monomer library [%zu]: %s", i, monlibs[i].c_str());
+        }
     }
-    geomrefiner->dict.SetMonomerLibraryDir(monlib);
+    geomrefiner->dict.SetMonomerLibraryDirs(monlibs);
     MISetDictionary(&geomrefiner->dict);
 }
 
@@ -1101,9 +1104,9 @@ bool Application::SetDictionary(const std::string &dict)
     {
         newDict = MolimageHome;
 #ifndef _WIN32
-        newDict += "/data/dict.noh.pdb";
+        newDict += "/data/dict.allh.pdb";
 #else
-        newDict += "\\data\\dict.noh.pdb";
+        newDict += "\\data\\dict.allh.pdb";
 #endif
     }
     if (XFitDict != newDict)

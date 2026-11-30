@@ -623,7 +623,8 @@ const char *envOrNull(const char *name)
 
 } // anonymous namespace
 
-std::string FindMonomerLibrary(const std::string &pref_dir, const std::string &molimage_home)
+std::vector<std::string> FindMonomerLibraries(const std::string &pref_dir,
+                                              const std::string &molimage_home)
 {
     namespace fs = std::filesystem;
     std::vector<fs::path> candidates;
@@ -639,52 +640,48 @@ std::string FindMonomerLibrary(const std::string &pref_dir, const std::string &m
     {
         candidates.push_back(fs::path(v) / "lib" / "data" / "monomers");
     }
-    if (const char *v = envOrNull("MMTBX_CCP4_MONOMER_LIB"))
-    {
-        candidates.push_back(v);
-    }
-    if (const char *v = envOrNull("PHENIX"))
-    {
-        fs::path phenix(v);
-        std::error_code ec;
-        fs::path libdir = phenix / "lib";
-        if (fs::is_directory(libdir, ec))
-        {
-            std::vector<fs::path> pydirs;
-            for (fs::directory_iterator it(libdir, ec), end; !ec && it != end; it.increment(ec))
-            {
-                if (it->path().filename().string().compare(0, 6, "python") == 0)
-                {
-                    pydirs.push_back(it->path());
-                }
-            }
-            std::sort(pydirs.begin(), pydirs.end());
-            for (size_t i = 0; i < pydirs.size(); ++i)
-            {
-                candidates.push_back(pydirs[i] / "site-packages" / "chem_data" / "mon_lib");
-                candidates.push_back(pydirs[i] / "site-packages" / "chem_data" / "geostd");
-            }
-        }
-        candidates.push_back(phenix / "modules" / "chem_data" / "mon_lib");
-        candidates.push_back(phenix / "modules" / "chem_data" / "geostd");
-        candidates.push_back(phenix / "chem_data" / "mon_lib");
-        candidates.push_back(phenix / "chem_data" / "geostd");
-    }
     if (!molimage_home.empty())
     {
         candidates.push_back(fs::path(molimage_home) / "data" / "monomers");
     }
 
+    std::vector<std::string> found;
+    std::vector<fs::path> seen;
     for (size_t i = 0; i < candidates.size(); ++i)
     {
-        if (looksLikeMonomerLibrary(candidates[i]))
+        if (!looksLikeMonomerLibrary(candidates[i]))
         {
-            return candidates[i].string();
+            continue;
+        }
+        std::error_code ec;
+        fs::path canon = fs::weakly_canonical(candidates[i], ec);
+        if (ec)
+        {
+            canon = candidates[i];
+        }
+        bool dup = false;
+        for (size_t j = 0; j < seen.size(); ++j)
+        {
+            if (seen[j] == canon)
+            {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup)
+        {
+            seen.push_back(canon);
+            found.push_back(candidates[i].string());
         }
     }
-    return std::string();
+    return found;
 }
 
+std::string FindMonomerLibrary(const std::string &pref_dir, const std::string &molimage_home)
+{
+    std::vector<std::string> libs = FindMonomerLibraries(pref_dir, molimage_home);
+    return libs.empty() ? std::string() : libs.front();
+}
 std::string ResolveMonomerCifPath(const std::string &monlib_dir, const std::string &code)
 {
     namespace fs = std::filesystem;

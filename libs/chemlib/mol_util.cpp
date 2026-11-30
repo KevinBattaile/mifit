@@ -2159,34 +2159,90 @@ bool IsPolarH(const MIAtom *atom, const Residue *res)
 /////////////////////////////////////////////////////////////////////////////
 bool MICopyCoords(Residue *target, const Residue *source)
 {
-    int i;
     if (!Monomer::isValid(source))
     {
         return false;
     }
 
     std::map<std::string, const MIAtom*> atm_map;
-    for (i = 0; i < source->atomCount(); ++i)
+    for (int i = 0; i < source->atomCount(); ++i)
     {
-        atm_map.insert(pair<std::string, const MIAtom*> (source->atom(i)->name(), source->atom(i)));
+        atm_map.insert(pair<std::string, const MIAtom*>(source->atom(i)->name(), source->atom(i)));
     }
 
-    std::map<std::string, const MIAtom*>::iterator a;
-    for (i = 0; i < target->atomCount(); ++i)
+    struct UnmatchedAtom
     {
-        a = atm_map.find(std::string(target->atom(i)->name()));
+        MIAtom *atom;
+        MIAtom *parent;
+        float dx, dy, dz;
+    };
+
+    std::vector<std::pair<MIAtom*, const MIAtom*> > matched;
+    std::vector<UnmatchedAtom> unmatched;
+
+    for (int i = 0; i < target->atomCount(); ++i)
+    {
+        MIAtom *atom = target->atom(i);
+        std::map<std::string, const MIAtom*>::iterator a = atm_map.find(std::string(atom->name()));
         if (a != atm_map.end())
         {
-            target->atom(i)->copyPosition(*a->second);
+            matched.push_back(std::make_pair(atom, a->second));
+        }
+        else if (atom->IsHydrogen() || MIAtom::MIIsHydrogen(atom) || strcmp(atom->name(), "OXT") == 0)
+        {
+            UnmatchedAtom u = { atom, NULL, 0.0f, 0.0f, 0.0f };
+            unmatched.push_back(u);
         }
         else
         {
             return false;
         }
     }
+
+    if (matched.empty())
+    {
+        return false;
+    }
+
+    // Record offset from nearest matched heavy atom before moving coordinates
+    for (size_t i = 0; i < unmatched.size(); ++i)
+    {
+        MIAtom *h = unmatched[i].atom;
+        double best_dist = 1.8;
+        for (size_t j = 0; j < matched.size(); ++j)
+        {
+            MIAtom *heavy = matched[j].first;
+            if (heavy->IsHydrogen() || MIAtom::MIIsHydrogen(heavy))
+                continue;
+            double d = h->distance(heavy);
+            if (d < best_dist)
+            {
+                best_dist = d;
+                unmatched[i].parent = heavy;
+                unmatched[i].dx = h->x() - heavy->x();
+                unmatched[i].dy = h->y() - heavy->y();
+                unmatched[i].dz = h->z() - heavy->z();
+            }
+        }
+    }
+
+    for (size_t i = 0; i < matched.size(); ++i)
+    {
+        matched[i].first->copyPosition(*matched[i].second);
+    }
+
+    for (size_t i = 0; i < unmatched.size(); ++i)
+    {
+        if (unmatched[i].parent)
+        {
+            MIAtom *p = unmatched[i].parent;
+            unmatched[i].atom->setPosition(p->x() + unmatched[i].dx,
+                                           p->y() + unmatched[i].dy,
+                                           p->z() + unmatched[i].dz);
+        }
+    }
+
     return true;
 }
 
-}   //namespace chemlib
-
-
+}

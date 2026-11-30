@@ -208,6 +208,7 @@ bool MIMolDictionary::LoadDefaultDictionary(const std::string &dictionary,
         TorsDict.clear();
         ChiralDict.clear();
         TorsNames.clear();
+	customDictTypes.clear();
         if (ResDict)
         {
             FreeResidueList(ResDict);
@@ -293,6 +294,7 @@ MIMolDictionary::~MIMolDictionary()
             free(RefiPlanes[i].atoms);
         }
     }
+    clearMonLibChemCache();
     delete cres;
 }
 
@@ -407,6 +409,15 @@ static bool AtomNameMatches(const char *a, const char *b)
             return true;
         }
     }
+    if (a[0] == 'H')
+    {
+        // N-terminal (H1) and legacy backbone amide (HN) aliases for CCP4 monomer "H"
+        if ((strcmp(a, "H") == 0 && (strcmp(b, "H1") == 0 || strcmp(b, "HN") == 0))
+            || (strcmp(b, "H") == 0 && (strcmp(a, "H1") == 0 || strcmp(a, "HN") == 0)))
+        {
+            return true;
+        }
+    }
     while (*a && *b)
     {
         if (*a != *b && !((*a == '*' && *b == '\'') || (*a == '\'' && *b == '*')))
@@ -432,6 +443,27 @@ int MIMolDictionary::AreBonded(const char *restype, MIAtom *atom1, MIAtom *atom2
     /* check to see if OK to bond */
     if (atom1->altloc() != ' ' && atom2->altloc() != ' ' && atom1->altloc() != atom2->altloc())
     {
+        return 0;
+    }
+    const MonLibChemEntry *mon = GetMonLibChemEntry(restype);
+    if (mon != NULL)
+    {
+        for (i = 0; i < mon->bonds.size(); i++)
+        {
+            b1 = mon->bonds[i].getAtom1()->name();
+            b2 = mon->bonds[i].getAtom2()->name();
+            if ((AtomNameMatches(b1, atom1->name()) && AtomNameMatches(b2, atom2->name()))
+                || (AtomNameMatches(b1, atom2->name()) && AtomNameMatches(b2, atom1->name())))
+            {
+                d = mon->bonds[i].tolerance;
+                if (d < 0.0)
+                {
+                    return 0;
+                }
+                bond = mon->bonds[i];
+                return 1;
+            }
+        }
         return 0;
     }
     p = DictMap.find(restype);
@@ -474,7 +506,6 @@ int MIMolDictionary::AreBonded(const char *restype, MIAtom *atom1, MIAtom *atom2
     }
     return 0;
 }
-
 /*
  * build an array of bonds and angles for a list of
  * residues given a dictionary of guide residues with perfect geometry
@@ -522,17 +553,30 @@ int MIMolDictionary::FindGeom(Residue *reslist, int nres, Residue *ResActiveMode
     bond.setOrder(NORMALBOND); //Just to make sure we have it initilized.
     while (reslist != NULL && n < nres)
     {
-        p = DictMap.find(reslist->type().c_str());
-        if (p == DictMap.end())
+        const MonLibChemEntry *mon = GetMonLibChemEntry(reslist->type());
+        dbonds = NULL;
+        dangles = NULL;
+        if (mon != NULL)
+        {
+            dbonds = const_cast<vector<Bond>*>(&mon->bonds);
+            dangles = const_cast<vector<ANGLE>*>(&mon->angles);
+        }
+        else
+        {
+            p = DictMap.find(reslist->type().c_str());
+            if (p != DictMap.end())
+            {
+                dbonds = p->second.Bonds();
+                dangles = p->second.Angles();
+            }
+        }
+        if (dbonds == NULL)
         {
             Logger::log("residue type %s not found in dictionary",
                         reslist->type().c_str());
         }
         else
         {
-            dbonds = p->second.Bonds();
-            dangles = p->second.Angles();
-
             next = reslist->next();
             /* no next if at last  residue */
             if (n == nres-1)
@@ -2162,6 +2206,10 @@ bool MIMolDictionary::LoadMonomerCif(const char *path, bool append, bool replace
             tail = tail->insertResidue(e.res);
         }
         monLibMisses.erase(monLibKey(e.res->type()));
+	if (!lazyLoading)
+	{
+		customDictTypes.insert(monLibKey(e.res->type()));
+        }
         e.res = NULL;
     }
 
@@ -3486,11 +3534,101 @@ bool MIMolDictionary::DictLoaded(const std::string &res) const
 
 void MIMolDictionary::SetMonomerLibraryDir(const std::string &dir)
 {
-    if (dir != monomerLibraryDir)
+    std::vector<std::string> dirs;
+    if (!dir.empty())
     {
-        monomerLibraryDir = dir;
-        monLibMisses.clear();
+        dirs.push_back(dir);
     }
+    SetMonomerLibraryDirs(dirs);
+}
+
+void MIMolDictionary::SetMonomerLibraryDirs(const std::vector<std::string> &dirs)
+{
+    if (dirs != monomerLibraryDirs)
+    {
+        monomerLibraryDirs = dirs;
+        monomerLibraryDir = dirs.empty() ? std::string() : dirs.front();
+        monLibMisses.clear();
+        clearMonLibChemCache();
+    }
+}
+
+std::string MIMolDictionary::resolveMonomerCifPath(const std::string &res_type) const
+{
+    for (size_t i = 0; i < monomerLibraryDirs.size(); ++i)
+    {
+        std::string path = ResolveMonomerCifPath(monomerLibraryDirs[i], res_type);
+        if (!path.empty())
+        {
+            return path;
+        }
+    }
+    return std::string();
+}
+void MIMolDictionary::clearMonLibChemCache()
+{
+    for (auto it = monLibChemCache.begin(); it != monLibChemCache.end(); ++it)
+    {
+        delete it->second.res;
+    }
+    monLibChemCache.clear();
+}
+
+const MIMolDictionary::MonLibChemEntry *MIMolDictionary::GetMonLibChemEntry(const std::string &res_type)
+{
+    if (monomerLibraryDirs.empty() || res_type.empty())
+    {
+        return NULL;
+    }
+    const std::string key = monLibKey(res_type);
+    if (customDictTypes.count(key))
+    {
+        return NULL;
+    }
+    auto it = monLibChemCache.find(key);
+    if (it != monLibChemCache.end())
+    {
+        return &it->second;
+    }
+    if (monLibMisses.count(key))
+    {
+        return NULL;
+    }
+
+    std::string path = resolveMonomerCifPath(res_type);
+    if (path.empty())
+    {
+        monLibMisses.insert(key);
+        return NULL;
+    }
+
+    GemmiMonLibResult loaded;
+    if (!chemlib::LoadMonomerCif(path, loaded) || loaded.entries.empty())
+    {
+        monLibMisses.insert(key);
+        return NULL;
+    }
+
+    size_t matchIdx = 0;
+    for (size_t i = 0; i < loaded.entries.size(); ++i)
+    {
+        if (loaded.entries[i].res && monLibKey(loaded.entries[i].res->type()) == key)
+        {
+            matchIdx = i;
+            break;
+        }
+    }
+
+    GemmiMonLibEntry &src = loaded.entries[matchIdx];
+    MonLibChemEntry entry;
+    entry.res = src.res;
+    entry.bonds.swap(src.bonds);
+    entry.angles.swap(src.angles);
+    src.res = NULL; // ownership transferred to monLibChemCache
+
+    auto inserted = monLibChemCache.emplace(key, std::move(entry));
+    Logger::log("Loaded monomer chemistry %s from %s", res_type.c_str(), path.c_str());
+    return &inserted.first->second;
 }
 
 bool MIMolDictionary::TryLoadFromMonomerLibrary(const std::string &res_type)
@@ -3500,11 +3638,11 @@ bool MIMolDictionary::TryLoadFromMonomerLibrary(const std::string &res_type)
         return true;
     }
     const std::string missKey = monLibKey(res_type);
-    if (monomerLibraryDir.empty() || res_type.empty() || monLibMisses.count(missKey))
+    if (monomerLibraryDirs.empty() || res_type.empty() || monLibMisses.count(missKey))
     {
         return false;
     }
-    std::string path = ResolveMonomerCifPath(monomerLibraryDir, res_type);
+    std::string path = resolveMonomerCifPath(res_type);
     lazyLoading = true;
     const bool loaded = !path.empty() && LoadMonomerCif(path.c_str(), true, false);
     lazyLoading = false;

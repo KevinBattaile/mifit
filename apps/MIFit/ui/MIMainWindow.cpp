@@ -904,7 +904,7 @@ std::string MIMainWindow::OnLoadLigand(std::string wildcard, std::string filenam
             path += "/";
             if (level == DictionaryHLevel::NoHydrogens)
             {
-                path += "dict.noh.pdb";
+                path += "dict.allh.pdb";
             }
             if (level == DictionaryHLevel::Polar)
             {

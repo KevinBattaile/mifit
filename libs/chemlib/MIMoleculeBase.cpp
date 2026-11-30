@@ -1815,7 +1815,70 @@ void MIMoleculeBase::InsertResidues(Residue *atResidue, Residue *residues, int w
     }
     moleculeChanged(this);
 }
+static bool IsHydrogenAtom(const MIAtom *a)
+{
+    return a && (a->IsHydrogen() || MIAtom::MIIsHydrogen(a));
+}
 
+static bool IsPolarHydrogen(const MIAtom *h, const Residue *res)
+{
+    const MIAtom *parent = NULL;
+    double best_dist = 1.8;
+    for (int i = 0; i < res->atomCount(); ++i)
+    {
+        const MIAtom *a = res->atom(i);
+        if (a == h || IsHydrogenAtom(a))
+            continue;
+        double d = h->distance(const_cast<MIAtom*>(a));
+        if (d < best_dist)
+        {
+            best_dist = d;
+            parent = a;
+        }
+    }
+    if (!parent)
+        return false;
+    short z = parent->atomicnumber();
+    return (z == 7 || z == 8 || z == 16);
+}
+
+// 0 = no hydrogens, 1 = polar hydrogens only, 2 = all hydrogens
+static int DetectModelHydrogenLevel(const Residue *residues)
+{
+    bool hasAnyH = false;
+    int checked = 0;
+    const Residue *r = residues;
+    while (Monomer::isValid(r) && checked < 100)
+    {
+        if (!IsWater(r))
+        {
+            ++checked;
+            for (int i = 0; i < r->atomCount(); ++i)
+            {
+                const MIAtom *a = r->atom(i);
+                if (IsHydrogenAtom(a))
+                {
+                    hasAnyH = true;
+                    if (!IsPolarHydrogen(a, r))
+                        return 2;
+                }
+            }
+        }
+        r = r->next();
+    }
+    return hasAnyH ? 1 : 0;
+}
+
+static bool ShouldKeepDictAtom(const MIAtom *a, const Residue *dictres, int hLevel)
+{
+    if (!IsHydrogenAtom(a))
+        return true;
+    if (hLevel == 0)
+        return false;
+    if (hLevel == 2)
+        return true;
+    return IsPolarHydrogen(a, dictres);
+}
 Residue*MIMoleculeBase::doInsertRes(Residue *atres, const Residue *dictres, int where, unsigned short chain_id)
 {
     // values for where:
@@ -1868,6 +1931,22 @@ Residue*MIMoleculeBase::doInsertRes(Residue *atres, const Residue *dictres, int 
         return NULL;
     }
 
+    int hLevel = DetectModelHydrogenLevel(residues);
+    if (hLevel < 2)
+    {
+        std::vector<MIAtom*> kept;
+        for (int i = 0; i < new_res->atomCount(); ++i)
+        {
+            MIAtom *a = new_res->atom(i);
+            if (ShouldKeepDictAtom(a, dictres, hLevel))
+                kept.push_back(a);
+            else
+                delete a;
+        }
+        new_res->clearAtoms();
+        for (size_t i = 0; i < kept.size(); ++i)
+            new_res->addAtom(kept[i]);
+    }
     new_res->setSecstr('U');
     new_res->setName1(singleletter(new_res->type().c_str()));
     new_res->clearPrefBonds();
@@ -2013,6 +2092,8 @@ void MIMoleculeBase::ReplaceRes(Residue *oldres, Residue *dictres)
         }
     }
 
+    int hLevel = DetectModelHydrogenLevel(residues);
+
     atomsToBeDeleted(this, oldres->atoms());
     PurgeReferences(oldres);
     for (size_t i = 0; i < oldres->atoms().size(); ++i)
@@ -2026,37 +2107,40 @@ void MIMoleculeBase::ReplaceRes(Residue *oldres, Residue *dictres)
     //restore old mainchain coordinates from saving copies of relevant atoms
     for (i = 0; i < dictres->atomCount(); i++)
     {
+        if (!ShouldKeepDictAtom(dictres->atom(i), dictres, hLevel))
+            continue;
+
         MIAtom *newAtom = new MIAtom;
         newAtom->copyShallow(*dictres->atom(i));
         oldres->addAtom(newAtom);
-        if (!strcmp("N", oldres->atom(i)->name()) && N.mass())
+        if (!strcmp("N", newAtom->name()) && N.mass())
         {
-            oldres->atom(i)->copyPosition(N);
+            newAtom->copyPosition(N);
             N.setMass(0);
         }
-        if (!strcmp("H", oldres->atom(i)->name()) && H.mass())
+        if (!strcmp("H", newAtom->name()) && H.mass())
         {
-            oldres->atom(i)->copyPosition(H);
+            newAtom->copyPosition(H);
             H.setMass(0);
         }
-        if (!strcmp("HN", oldres->atom(i)->name()) && H.mass())
+        if (!strcmp("HN", newAtom->name()) && H.mass())
         {
-            oldres->atom(i)->copyPosition(H);
+            newAtom->copyPosition(H);
             H.setMass(0);
         }
-        if (!strcmp("C", oldres->atom(i)->name()) && C.mass())
+        if (!strcmp("C", newAtom->name()) && C.mass())
         {
-            oldres->atom(i)->copyPosition(C);
+            newAtom->copyPosition(C);
             C.setMass(0);
         }
-        if (!strcmp("O", oldres->atom(i)->name()) && O.mass())
+        if (!strcmp("O", newAtom->name()) && O.mass())
         {
-            oldres->atom(i)->copyPosition(O);
+            newAtom->copyPosition(O);
             O.setMass(0);
         }
-        if (!strcmp("CA", oldres->atom(i)->name()) && CA.mass())
+        if (!strcmp("CA", newAtom->name()) && CA.mass())
         {
-            oldres->atom(i)->copyPosition(CA);
+            newAtom->copyPosition(CA);
             CA.setMass(0);
         }
     }

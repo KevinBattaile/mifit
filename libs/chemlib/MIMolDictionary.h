@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 #include <unordered_set>
+#include <unordered_map>
 
 #include "MIAtom_fwd.h"
 #include "Residue_fwd.h"
@@ -70,6 +71,7 @@ namespace chemlib
         // Monomer library (CCP4/Phenix) used for lazy per-residue lookup of
         // types that are missing from the loaded dictionary
         void SetMonomerLibraryDir(const std::string &dir);
+	void SetMonomerLibraryDirs(const std::vector<std::string> &dirs);
         const std::string &GetMonomerLibraryDir() const
         {
             return monomerLibraryDir;
@@ -277,9 +279,22 @@ namespace chemlib
         dict_map DictMap;
 
         std::string monomerLibraryDir;
+	std::vector<std::string> monomerLibraryDirs;
+        std::string resolveMonomerCifPath(const std::string &res_type) const;
         std::unordered_set<std::string> monLibMisses; // upper-cased codes known to be absent from the monomer library
         bool lazyLoading = false;                     // suppresses per-load summary logging
+        struct MonLibChemEntry
+        {
+            Residue *res;
+            std::vector<Bond> bonds;
+            std::vector<ANGLE> angles;
+            MonLibChemEntry() : res(NULL) {}
+        };
+        std::unordered_map<std::string, MonLibChemEntry> monLibChemCache;
+        std::unordered_set<std::string> customDictTypes; // upper-cased codes explicitly loaded/edited by user
 
+        const MonLibChemEntry *GetMonLibChemEntry(const std::string &res_type);
+        void clearMonLibChemCache();
         float sigmaangle;
         float sigmabond;
         float sigmabump;

@@ -3391,7 +3391,7 @@ static bool NextConformer(Residue *fitres, MIGLWidget *win)
 
     int confomer = fitres->confomer() + 1;
     Residue *res = win->GetDictRes(fitres->type().c_str(), confomer);
-    if (res->atomCount() < 1)
+    if (!res || res->atomCount() < 1)
         return false;
 
     //move newres into position
@@ -3399,8 +3399,46 @@ static bool NextConformer(Residue *fitres, MIGLWidget *win)
         return false;
     fitres->setConfomer(confomer);
 
-    //and copy over the coordinates
-    for (int i = 0; i< fitres->atomCount(); ++i)
+    // Record offsets of unmatched sidechain hydrogens relative to their bonded heavy atom
+    struct RidingH
+    {
+        MIAtom *atom;
+        MIAtom *parent;
+        float dx, dy, dz;
+    };
+    std::vector<RidingH> riding_hs;
+
+    for (int i = 0; i < fitres->atomCount(); ++i)
+    {
+        MIAtom *a = fitres->atom(i);
+        if (!MIAtom::MIIsSideChainAtom(a))
+            continue;
+        if (!atom_from_name(a->name(), *res) && (a->IsHydrogen() || MIAtom::MIIsHydrogen(a)))
+        {
+            RidingH rh = { a, NULL, 0.0f, 0.0f, 0.0f };
+            double best_dist = 1.8;
+            for (int j = 0; j < fitres->atomCount(); ++j)
+            {
+                MIAtom *heavy = fitres->atom(j);
+                if (heavy == a || heavy->IsHydrogen() || MIAtom::MIIsHydrogen(heavy))
+                    continue;
+                double d = a->distance(heavy);
+                if (d < best_dist)
+                {
+                    best_dist = d;
+                    rh.parent = heavy;
+                    rh.dx = a->x() - heavy->x();
+                    rh.dy = a->y() - heavy->y();
+                    rh.dz = a->z() - heavy->z();
+                }
+            }
+            if (rh.parent)
+                riding_hs.push_back(rh);
+        }
+    }
+
+    // Copy over matched sidechain coordinates
+    for (int i = 0; i < fitres->atomCount(); ++i)
     {
         if (MIAtom::MIIsSideChainAtom(fitres->atom(i)))
         {
@@ -3408,6 +3446,15 @@ static bool NextConformer(Residue *fitres, MIGLWidget *win)
             if (new_atom)
                 fitres->atom(i)->copyPosition(*new_atom);
         }
+    }
+
+    // Shift any unmatched sidechain hydrogens along with their parent heavy atom
+    for (size_t i = 0; i < riding_hs.size(); ++i)
+    {
+        MIAtom *p = riding_hs[i].parent;
+        riding_hs[i].atom->setPosition(p->x() + riding_hs[i].dx,
+                                       p->y() + riding_hs[i].dy,
+                                       p->z() + riding_hs[i].dz);
     }
 
     return true;
