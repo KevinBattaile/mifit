@@ -713,6 +713,7 @@ void MIGLWidget::moleculeToBeDeleted(MIMoleculeBase *model)
         Purge(mol);
     }
     AtomStack->moleculeToBeDeleted(model);
+    MIMainWindow::instance()->clearNavigator();
 }
 
 void MIGLWidget::doRefresh()
@@ -5439,11 +5440,11 @@ static EMap *CreateMap(Displaylist *dl,
             // set contour options to regular or diff map type as appropriate
             if (maptypestr == std::string("Direct FFT"))
             {
-                if (fo == "FWT" || fo == "2FOFCWT")
+                if (fo == "FWT" || fo == "2FOFCWT" || fo == "2FOFCWT_fill")
                 {
                     GetMapSettingsForStyle(REGULAR_MAP_SETTINGS, *map->GetSettings());
                 }
-                else if (fo == "DELFWT" || fo == "FOFCWT")
+                else if (fo == "DELFWT" || fo == "FOFCWT" || fo == "ANOM")
                 {
                     GetMapSettingsForStyle(DIFFERENCE_MAP_SETTINGS, *map->GetSettings());
                 }
@@ -6830,19 +6831,12 @@ void MIGLWidget::OnSetRibbonColors()
     {
         Application::instance()->Write();
     }
-    std::vector<Bond>::iterator iter = m_node->getBonds().begin();
-    while (iter != m_node->getBonds().end())
+    if (m_node->getnribboatomCount() > 0)
     {
-        Bond &bond = *iter;
-        ++iter;
-        if (bond.type == B_RIBBON)
-        {
-            short color = secstrcolor(bond.getAtom1()->occ());
-            bond.getAtom1()->setColor(color);
-            bond.getAtom2()->setColor(color);
-        }
+        // regenerate ribbon geometry/colors from the new settings
+        m_node->BuildRibbons();
     }
-    doRefresh();
+    ReDrawAll();
 }
 
 void MIGLWidget::OnFindPentamer()
@@ -11858,6 +11852,7 @@ void MIGLWidget::Purge(EMap *emap)
 {
     MIFitGeomRefiner()->Purge(emap);
     GetDisplaylist()->DeleteMap(emap);
+    MIMainWindow::instance()->clearNavigator();
 }
 
 

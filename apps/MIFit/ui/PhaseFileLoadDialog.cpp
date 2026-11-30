@@ -328,7 +328,9 @@ void PhaseFileLoadDialog::updateDefaults(unsigned int mapNum)
         if (mapNum == 1)
         {
             recognizedPrecomps.push_back(std::make_pair("FWT", "PHWT"));
+            // PHENIX
             recognizedPrecomps.push_back(std::make_pair("2FOFCWT", "PH2FOFCWT"));
+            recognizedPrecomps.push_back(std::make_pair("2FOFCWT_fill", "PH2FOFCWT_fill"));
             // For Buseter "SigmaA" weighted 2Fo-Fc Electron Density Map
             recognizedPrecomps.push_back(std::make_pair("2FOFCWT", "2PHFOFCWT"));
             // Possible typo in Buster manual
@@ -336,9 +338,12 @@ void PhaseFileLoadDialog::updateDefaults(unsigned int mapNum)
         }
         else
         {
+            recognizedPrecomps.push_back(std::make_pair("DELFWT", "PHDELWT"));
             recognizedPrecomps.push_back(std::make_pair("DELFWT", "PHDELFWT"));
-            // For Buster "SigmaA" weighted  Fo-Fc Difference Density Map
+            // PHENIX and Buster Fo-Fc difference map
             recognizedPrecomps.push_back(std::make_pair("FOFCWT", "PHFOFCWT"));
+            // Anomalous difference map
+            recognizedPrecomps.push_back(std::make_pair("ANOM", "PHANOM"));
             // "SigmaA" weighted  Fo-Ffrag-Fsolv Difference Density Map
             recognizedPrecomps.push_back(std::make_pair("FOFRGSLV", "PHFOFRGSLV"));
         }

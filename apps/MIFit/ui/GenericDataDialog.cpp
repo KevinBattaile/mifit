@@ -237,7 +237,10 @@ void GenericDataDialog::colorIndexButtonPressed()
         ColorIndexButton *widget = qobject_cast<ColorIndexButton*>(sender());
         if (widget)
         {
-            widget->colorIndex = static_cast<unsigned char>(MIColorPickerDlg::getColor(this, widget->colorIndex));
+            int picked = MIColorPickerDlg::getColor(this, widget->colorIndex);
+            if (picked < 0)
+                return;
+            widget->colorIndex = picked;
 
             MIPalette *palette = Application::instance()->GetLPpal();
             int ci = PaletteIndex(widget->colorIndex);

@@ -1221,7 +1221,16 @@ static bool GetOpenFilenames(std::vector<std::string> &fnames)
     initializeFileDialog();
     // TODO use QFileDialog static functions to get native OS file dialog
     QString path = Application::instance()->latestFileBrowseDirectory("");
+    if (path.isEmpty())
+        path = QDir::currentPath();
     fileDialog->setDirectory(path);
+    QList<QUrl> urls = fileDialog->sidebarUrls();
+    QUrl cwdUrl = QUrl::fromLocalFile(QDir::currentPath());
+    if (!urls.contains(cwdUrl))
+    {
+        urls.append(cwdUrl);
+        fileDialog->setSidebarUrls(urls);
+    }
     if (fileDialog->exec())
     {
         Application::instance()->latestFileBrowseDirectory(fileDialog->directory().absolutePath());
@@ -1330,6 +1339,11 @@ void MIMainWindow::updateNavigator()
     navigator->update();
 }
 
+void MIMainWindow::clearNavigator()
+{
+    navigator->clear();
+}
+
 void MIMainWindow::Debug(const std::string &msg)
 {
 #ifdef DEBUG
@@ -1349,6 +1363,7 @@ void MIMainWindow::closeEvent(QCloseEvent *event)
     }
     else
     {
+        QSettings().remove("latestFileBrowseDirectory");
         event->accept();
     }
 }

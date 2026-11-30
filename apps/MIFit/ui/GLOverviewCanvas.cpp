@@ -120,6 +120,12 @@ void GLOverviewCanvas::setIdentity(float rotation[])
     rotation[15] = 1.0f;
 }
 
+void GLOverviewCanvas::clear()
+{
+    std::vector<chemlib::Bond>().swap(bonds);
+    update();
+}
+
 void GLOverviewCanvas::createAlphaCarbonTrace()
 {
     if (!GetView())
@@ -161,7 +167,11 @@ void GLOverviewCanvas::paintGL()
         return;
 
     if (GetView() == NULL)
+    {
+        clear();
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         return;
+    }
 
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     ModernShader::setLightingEnabled(false);

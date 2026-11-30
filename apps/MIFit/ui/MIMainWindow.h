@@ -102,6 +102,7 @@ public:
     bool isJobLimit();
 
     void updateNavigator();
+    void clearNavigator();
     RamaPlotMgr *RamaPlotManager();
 
     ViewSyncedPanel *GetModelsTree()

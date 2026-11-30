@@ -94,6 +94,9 @@ public:
 
     virtual QSize sizeHint() const;
 
+    //! Drops cached geometry and repaints (used when models/maps are closed).
+    void clear();
+
     //! Processes mouse events by forwarding them on to the view.
     void mousePressEvent(QMouseEvent *e);
 

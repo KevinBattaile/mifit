@@ -40,7 +40,7 @@ MIColorPickerDlg::MIColorPickerDlg(QWidget *parent, int selected, const QString&
         layout->addWidget(pb, (i-1)/10, (i-1)%10);
     }
 
-    connect(bg, SIGNAL( buttonClicked(int) ), this, SLOT (colorPicked(int)));
+    connect(bg, SIGNAL(idClicked(int)), this, SLOT(colorPicked(int)));
 }
 
 void MIColorPickerDlg::colorPicked(int i)
