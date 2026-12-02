@@ -1,3 +1,6 @@
+#include <QElapsedTimer>
+#include <QThread>
+#include <QPointer>
 #include <QDebug>
 #ifdef __APPLE__
 #include <OpenGL/gl.h>
@@ -6460,6 +6463,258 @@ void MIGLWidget::OnUpdateRefiRealSpace(QAction *action)
 {
     action->setEnabled(!AtomStack->empty() && realSpaceTargetMap() != NULL
                        && MIFitGeomRefiner()->IsRefining() != true && MIBusyManager::instance()->Busy() == false);
+}
+
+static bool isWaterResidue(const Residue *r)
+{
+    const std::string t = r->type();
+    return t == "HOH" || t == "WAT" || t == "H2O" || t == "DOD";
+}
+
+bool MIGLWidget::runStepRefine(const StepRefineOptions &opt, StepRefineProgressBar *progress)
+{
+    if (stepRefineRunning || MIBusyManager::instance()->Busy() || MIFitGeomRefiner()->IsRefining())
+    {
+        Logger::message("Step-Refine cannot start: another refinement is active");
+        return false;
+    }
+    Molecule *model = GetDisplaylist()->GetCurrentModel();
+    if (!model || !opt.map)
+    {
+        Logger::message("Step-Refine needs a model and a map with density");
+        return false;
+    }
+
+    std::vector<Residue*> targets;
+    for (ResidueListIterator it = model->residuesBegin(); it != model->residuesEnd(); ++it)
+    {
+        Residue *r = &*it;
+        const QString chain = QString::fromStdString(r->chain_id_str()).trimmed();
+        if (opt.scope != StepRefineOptions::AllResidues && chain != opt.chain)
+        {
+            continue;
+        }
+        if (opt.scope == StepRefineOptions::ResidueRange)
+        {
+            bool ok = false;
+            int n = QString::fromStdString(r->name()).toInt(&ok);
+            if (!ok || n < opt.startResidue || n > opt.endResidue)
+            {
+                continue;
+            }
+        }
+        else if (!opt.includeWaters && isWaterResidue(r))
+        {
+            continue;
+        }
+        targets.push_back(r);
+    }
+    if (targets.empty())
+    {
+        Logger::message("Step-Refine: no residues match the selected scope");
+        return false;
+    }
+
+    QPointer<MIGLWidget> self(this);
+    stepRefineRunning = true;
+    progress->begin((int)targets.size());
+    progress->show();
+
+    const bool follow = opt.followInViewport;
+    GeomRefiner *refiner = MIFitGeomRefiner();
+    int refined = 0, skipped = 0;
+    Residue *current = NULL;
+    QElapsedTimer timer;
+    timer.start();
+
+    // Single full geometry/ribbon rebuild and redraw (also used when pausing).
+    auto fullRebuild = [this, model]()
+    {
+        if (!MIMoleculeBase::isValid(model))
+        {
+            return;
+        }
+        int nlinks = model->getnlinks();
+        model->Build();
+        if (nlinks > 0)
+        {
+            model->BuildLinks();
+        }
+        model->SetCoordsChanged(true);
+        Modify(true);
+        setUpdatesEnabled(true);
+        ReDrawAll();
+        doRefresh();
+    };
+
+    if (!follow)
+    {
+        setUpdatesEnabled(false);
+    }
+
+    const double delaySec = follow ? opt.delaySec : 0.0;
+    // Responsive wait: returns early on Pause or Abort.
+    auto dwell = [progress](double seconds)
+    {
+        QElapsedTimer wait;
+        wait.start();
+        const qint64 limitMs = (qint64)(seconds * 1000.0);
+        while (wait.elapsed() < limitMs && !progress->isPaused() && !progress->abortRequested())
+        {
+            QThread::msleep(15);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+    };
+
+    // Blocks while paused (showing the current residue); false if aborted.
+    auto holdWhilePaused = [&](Residue *shown) -> bool
+    {
+        bool pausedHere = false;
+        while (progress->isPaused() && !progress->abortRequested())
+        {
+            if (!pausedHere)
+            {
+                pausedHere = true;
+                if (shown && Monomer::isValid(shown) && shown->atomCount() > 0)
+                {
+                    viewpoint->setCenter(shown->atom(0)->position());
+                }
+                fullRebuild();
+            }
+            QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 100);
+            if (!self)
+            {
+                return false;
+            }
+        }
+        if (pausedHere && !follow && !progress->abortRequested())
+        {
+            setUpdatesEnabled(false);
+        }
+        return !progress->abortRequested();
+    };
+
+    for (size_t i = 0; i < targets.size(); i++)
+    {
+        // Pause: bring the viewport up to date so the user can inspect the residue.
+        if (!holdWhilePaused(current))
+        {
+            if (!self)
+            {
+                return true;
+            }
+            break;
+        }
+        if (!MIMoleculeBase::isValid(model) || !Monomer::isValid(targets[i]))
+        {
+            break;
+        }
+
+        Residue *res = targets[i];
+        current = res;
+        progress->setStep((int)i + 1,
+                          QString("Chain %1: %2 %3")
+                          .arg(QString::fromStdString(res->chain_id_str()).trimmed(),
+                               QString::fromStdString(res->name()),
+                               QString::fromStdString(res->type())));
+
+        Residue *res1 = res, *res2 = res;
+        if (opt.threeResidueWindow)
+        {
+            if (res->prev() && res->prev()->chain_id() == res->chain_id())
+            {
+                res1 = res->prev();
+            }
+            if (res->next() && res->next()->chain_id() == res->chain_id())
+            {
+                res2 = res->next();
+            }
+        }
+
+        if (follow)
+        {
+            if (res->atomCount() > 0)
+            {
+                viewpoint->setCenter(res->atom(0)->position());
+            }
+            if (delaySec > 0.0)
+            {
+                // show the starting conformation before refining
+                ReDraw();
+                doRefresh();
+                dwell(delaySec * 0.25);
+                if (!self)
+                {
+                    return true;
+                }
+                if (!holdWhilePaused(res))
+                {
+                    if (!self)
+                    {
+                        return true;
+                    }
+                    break;
+                }
+                if (!MIMoleculeBase::isValid(model) || !Monomer::isValid(res))
+                {
+                    break;
+                }
+            }
+        }
+
+        if (refiner->SetRefiRes(res1, res2, model, opt.map))
+        {
+            if (opt.preHeal)
+            {
+                refiner->RegularizeGeometry();
+            }
+            refiner->RefineRealSpaceStaged();
+            refiner->Accept();
+            refined++;
+        }
+        else
+        {
+            skipped++;
+        }
+
+        if (follow)
+        {
+            model->SetCoordsChanged(true);
+            Modify(true);
+            ReDraw();
+            doRefresh();
+            if (delaySec > 0.0)
+            {
+                dwell(delaySec * 0.75);
+            }
+        }
+        else
+        {
+            Modify(true);
+        }
+
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        if (!self)
+        {
+            return true;
+        }
+    }
+
+    const bool aborted = progress->abortRequested();
+    if (MIMoleculeBase::isValid(model))
+    {
+        fullRebuild();
+    }
+    else
+    {
+        setUpdatesEnabled(true);
+    }
+    skipped += (int)targets.size() - refined - skipped;
+    progress->hide();
+    stepRefineRunning = false;
+    Logger::log("Step-Refine %s: %d residues refined, %d skipped in %.1fs",
+                aborted ? "aborted" : "complete", refined, skipped, timer.elapsed() / 1000.0);
+    return true;
 }
 
 void MIGLWidget::OnUpdateRefiRealSpaceZone(QAction *action)

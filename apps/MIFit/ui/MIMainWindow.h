@@ -20,6 +20,7 @@ class BatchJobManager;
 class RamaPlotMgr;
 class DependantActions;
 class LocalSocketScript;
+class StepRefineProgressBar;
 
 namespace chemlib
 {
@@ -163,6 +164,7 @@ private slots:
     void OnDefineBValueColors();
     void OnManageCrystals();
     void OnPreferences();
+    void OnStepRefine();
 
     void fileOpen();
     void newWindow();
@@ -255,6 +257,8 @@ private:
     //QAction *pasteAct;
 
     QAction *refineResidueAction;
+    QAction *stepRefineAction;
+    StepRefineProgressBar *stepRefineProgress = NULL;
     QAction *acceptRefineAction;
 
     QLabel *middleFooter;

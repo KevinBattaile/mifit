@@ -48,6 +48,7 @@
 #include "CurrentMIGLWidgetAction.h"
 #include "script/LocalSocketScript.h"
 #include "ViewPointSettings.h"
+#include "StepRefineDialog.h"
 
 #ifdef _WIN32
 #include <images/mifit_icon_32x32.xpm>
@@ -413,6 +414,70 @@ void MIMainWindow::OnHelp()
 {
     QUrl url("http://code.google.com/p/mifit");
     QDesktopServices::openUrl(url);
+}
+
+void MIMainWindow::OnStepRefine()
+{
+    MIGLWidget *widget = currentMIGLWidget();
+    if (!widget || widget->isStepRefining())
+    {
+        return;
+    }
+    Displaylist *displaylist = widget->GetDisplaylist();
+    Molecule *model = displaylist->GetCurrentModel();
+    if (!model)
+    {
+        QMessageBox::information(this, tr("Step Refine"), tr("Load a model first."));
+        return;
+    }
+
+    std::vector<std::pair<QString, EMap*> > maps;
+    for (int i = 0; i < displaylist->MapCount(); i++)
+    {
+        EMap *map = displaylist->GetMap(i);
+        if (!map->HasDensity())
+        {
+            continue;
+        }
+        const QString kind = map->isDiffMap() ? "Fo-Fc" : "2Fo-Fc";
+        QString label;
+        if (!map->fColumnName.empty())
+        {
+            QString base = QFileInfo(QString::fromStdString(map->mapName)).fileName();
+            label = QString("%1 [%2] (%3)").arg(base, kind, QString::fromStdString(map->fColumnName));
+        }
+        else
+        {
+            label = QString("%1 [%2]").arg(map->MapID().c_str()).arg(kind);
+        }
+        maps.push_back(std::make_pair(QString("%1: %2").arg(i).arg(label), map));
+    }
+    if (maps.empty())
+    {
+        QMessageBox::information(this, tr("Step Refine"), tr("Step Refine needs a map with density."));
+        return;
+    }
+
+    StepRefineDialog dlg(model, maps, widget->realSpaceTargetMap(), this);
+    if (dlg.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+
+    if (!stepRefineProgress)
+    {
+        stepRefineProgress = new StepRefineProgressBar(this);
+        statusBar()->addPermanentWidget(stepRefineProgress);
+        stepRefineProgress->hide();
+    }
+    stepRefineAction->setEnabled(false);
+    QPointer<MIMainWindow> self(this);
+    widget->runStepRefine(dlg.options(), stepRefineProgress);
+    if (self)
+    {
+        stepRefineAction->setEnabled(true);
+        stepRefineProgress->hide();
+    }
 }
 
 void MIMainWindow::OnPreferences()
@@ -2135,6 +2200,9 @@ void MIMainWindow::createMenus()
     new CurrentMIGLWidgetAction("&Real-Space Refine Residue(s)\tCtrl+Alt+R", "Minimize geometry energy minus map density for the last pick (or the range of the last 2 picks), keeping flanking residues fixed", refi_menu, SLOT(OnRefiRealSpace()), SLOT(OnUpdateRefiRealSpace(QAction*)));
 
     new CurrentMIGLWidgetAction("Real-Space Refine &Zone (±1 Res)", "Real-space refine the picked residue(s) plus one residue on each side, so backbone atoms relax with bulky sidechains", refi_menu, SLOT(OnRefiRealSpaceZone()), SLOT(OnUpdateRefiRealSpaceZone(QAction*)));
+
+    stepRefineAction = refi_menu->addAction(tr("&Step Refine..."), this, SLOT(OnStepRefine()));
+    stepRefineAction->setStatusTip(tr("Real-space refine residues one at a time with pause/abort controls"));
 
     new CurrentMIGLWidgetAction("Heal &Geometry", "Regularize the real-space refinement target to ideal geometry (no density) without ending the session", refi_menu, SLOT(OnRefiHeal()), SLOT(OnUpdateRefiHeal(QAction*)));
 
