@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""visualise-rhofit-mifit: open rhofit ligand poses in MIFit.
+
+Usage: visualise-rhofit-mifit [dir] [--manifest-out FILE] [--no-launch]
+
+Looks in DIR (default '.') for a `visualise-rhofit-coot` script or for the receptor
+PDB, MTZ, ligand CIF and ranked hit_*.pdb / best.pdb files written by rhofit,
+writes a JSON manifest and runs `mifit --vis-manifest <manifest.json>`.
+Standard library only.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+STR_RE = re.compile(r"""["']([^"']+)["']""")
+NUM = r"(-?\d+(?:\.\d+)?)"
+
+
+def resolve(base, p):
+    p = os.path.expanduser(p)
+    return p if os.path.isabs(p) else os.path.normpath(os.path.join(base, p))
+
+
+def first(d, patterns, exclude=()):
+    for p in patterns:
+        for h in sorted(glob.glob(os.path.join(d, p))):
+            if os.path.basename(h) not in exclude and not os.path.basename(h).startswith(("hit_", "best")):
+                return h
+    return None
+
+
+def scores_from_pdb(path):
+    score = cc = None
+    try:
+        with open(path, errors="replace") as fh:
+            for line in fh:
+                if not line.startswith("REMARK"):
+                    if line.startswith(("ATOM", "HETATM")):
+                        break
+                    continue
+                m = re.search(r"(?:correlation|\bCC\b|rscc)\w*\s*[=:]?\s*" + NUM, line, re.I)
+                if m and cc is None:
+                    cc = float(m.group(1))
+                m = re.search(r"\bscore\w*\s*[=:]?\s*" + NUM, line, re.I)
+                if m and score is None:
+                    score = float(m.group(1))
+    except OSError:
+        pass
+    return score, cc
+
+
+def scores_from_name(path):
+    name = os.path.splitext(os.path.basename(path))[0]
+    nums = re.findall(r"(?<![A-Za-z0-9])-?\d+\.\d+", name)
+    cc = None
+    m = re.search(r"(?:cc|corr)[_=-]?" + NUM, name, re.I)
+    if m:
+        cc = float(m.group(1))
+    elif nums:
+        cc = float(nums[-1])
+    return None, cc
+
+
+def pose_entry(path, rank=None):
+    score, cc = scores_from_pdb(path)
+    ns, nc = scores_from_name(path)
+    score = score if score is not None else ns
+    cc = cc if cc is not None else nc
+    label = os.path.splitext(os.path.basename(path))[0]
+    if rank is not None:
+        label = "%d: %s" % (rank, label)
+    entry = {"pdb": path, "label": label}
+    if score is not None:
+        entry["score"] = score
+    if cc is not None:
+        entry["cc"] = cc
+    return entry
+
+
+def parse_coot_script(path, base):
+    res = {"protein_pdb": None, "mtz": [], "dictionaries": [], "poses": []}
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            for q in STR_RE.findall(line):
+                low = q.lower()
+                p = resolve(base, q)
+                if low.endswith(".mtz"):
+                    res["mtz"].append(p)
+                elif low.endswith(".cif"):
+                    res["dictionaries"].append(p)
+                elif low.endswith((".pdb", ".ent")):
+                    b = os.path.basename(low)
+                    if b.startswith(("hit", "best", "rhofit")) or "pose" in b or "ligand" in b:
+                        if p not in res["poses"]:
+                            res["poses"].append(p)
+                    elif res["protein_pdb"] is None:
+                        res["protein_pdb"] = p
+    return res
+
+
+def hit_sort_key(path):
+    m = re.search(r"hit[_-]?(\d+)", os.path.basename(path))
+    return (int(m.group(1)) if m else 10 ** 9, path)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Visualise rhofit poses in MIFit")
+    ap.add_argument("dir", nargs="?", default=".")
+    ap.add_argument("--manifest-out", help="write the manifest here instead of a temp file")
+    ap.add_argument("--no-launch", action="store_true", help="only write the manifest")
+    ap.add_argument("--mifit", help="path to the mifit executable")
+    a = ap.parse_args()
+
+    d = os.path.abspath(a.dir)
+    if not os.path.isdir(d):
+        sys.exit("visualise-rhofit-mifit: not a directory: %s" % d)
+
+    coot = None
+    for pat in ("visualise-rhofit-coot", "visualise-rhofit-coot*", "*rhofit*coot*"):
+        hits = sorted(glob.glob(os.path.join(d, pat)))
+        if hits:
+            coot = hits[0]
+            break
+    parsed = parse_coot_script(coot, d) if coot else {"protein_pdb": None, "mtz": [], "dictionaries": [], "poses": []}
+
+    protein = parsed["protein_pdb"] or first(d, ["receptor*.pdb", "protein*.pdb", "refine.pdb", "*.pdb"],
+                                              exclude=("best.pdb",))
+    mtz = parsed["mtz"] or ([m] if (m := first(d, ["*.mtz"])) else [])
+    dictionaries = parsed["dictionaries"] or sorted(glob.glob(os.path.join(d, "*.cif")))
+
+    poses = [p for p in parsed["poses"] if os.path.isfile(p)]
+    if not poses:
+        poses = sorted(glob.glob(os.path.join(d, "hit_*.pdb")), key=hit_sort_key)
+        best = os.path.join(d, "best.pdb")
+        if os.path.isfile(best):
+            poses.insert(0, best)
+        if not poses:
+            poses = sorted(glob.glob(os.path.join(d, "**", "hit_*.pdb"), recursive=True), key=hit_sort_key)
+    if protein is None:
+        sys.exit("visualise-rhofit-mifit: no receptor PDB found in %s" % d)
+    if not poses:
+        sys.exit("visualise-rhofit-mifit: no hit_*.pdb / best.pdb poses found in %s" % d)
+
+    manifest = {"mode": "rhofit", "protein_pdb": protein, "mtz": mtz, "dictionaries": dictionaries,
+                "items": [pose_entry(p, i + 1) for i, p in enumerate(poses)]}
+
+    if a.manifest_out:
+        out = os.path.abspath(a.manifest_out)
+    else:
+        fd, out = tempfile.mkstemp(prefix="mifit-rhofit-", suffix=".json")
+        os.close(fd)
+    with open(out, "w") as fh:
+        json.dump(manifest, fh, indent=2)
+    print("manifest: %s (%d poses)" % (out, len(poses)))
+    if a.no_launch:
+        return 0
+
+    exe = a.mifit or shutil.which("mifit", path=os.path.dirname(os.path.abspath(__file__))) or shutil.which("mifit")
+    if not exe:
+        sys.exit("visualise-rhofit-mifit: cannot find 'mifit' next to this script or on PATH")
+    return subprocess.call([exe, "--vis-manifest", out])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

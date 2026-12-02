@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""visualise-geometry-mifit: open BUSTER geometry outliers in MIFit.
+
+Usage: visualise-geometry-mifit [dir] [--manifest-out FILE] [--no-launch] [--mifit PATH]
+
+DIR (default '.') is either a `buster-report` output directory (contains index.html)
+or a BUSTER `refine` directory (contains 01-BUSTER/).  A JSON manifest is written
+and `mifit --vis-manifest <manifest.json>` is launched.  Standard library only.
+No restraint dictionaries (.cif) are ever loaded.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HEADER_ANGLE = "Bond angle outliers, angles in degrees"
+HEADER_TORSION = "Torsion angles in degrees"
+HEADER_FUNC = "Atoms that make the largest contribution to overall function value."
+FUNC_MARKER = "Report the (function contribution)/(median contribution). Median="
+FUNC_TOP_N = 15
+
+F = r"(-?\d+(?:\.\d+)?)"
+ANGLE_RE = re.compile(r"^\s*" + F + r"\s+" + F + r"\s+" + F + r"\s+" + F + r"\s+" + F + r"\s+(\S.*?)\s*$")
+FUNC_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s+(\w)\|(-?\d+)[A-Za-z]?:([^()\s]+)\((\w+)\)\s*$")
+# one '='-separated piece: [chain|resseq:]atom[ (RESNAME)]
+PIECE_RE = re.compile(r"^(?:(\w)\|(-?\d+)[A-Za-z]?:)?([^()\s=]+)\s*(?:\((\w+)\))?$")
+MP_RES_RE = re.compile(r"^\s*([A-Za-z0-9])\s+(-?\d+)\s+(\S{1,4})\s*$")
+CLASH_RE = re.compile(r"^\s*(\w)\s+(-?\d+)\s+(\S{1,4})\s+([A-Za-z0-9']+)\s+(\w)\s+(-?\d+)\s+(\S{1,4})\s+"
+                      r"([A-Za-z0-9']+)\s*:\s*([0-9.]+)")
+
+
+def first_existing(candidates):
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def find_model_and_refln(target_dir, report_mode):
+    """BUSTER_model.cif + BUSTER_refln.cif, else <dirname>-report.pdb/.mtz (report) or refine.pdb/.mtz."""
+    dirname = os.path.basename(target_dir)
+    model = first_existing([os.path.join(target_dir, "BUSTER_model.cif")])
+    refln = first_existing([os.path.join(target_dir, "BUSTER_refln.cif")])
+    if report_mode:
+        model = model or first_existing([os.path.join(target_dir, dirname + "-report.pdb")])
+        refln = refln or first_existing([os.path.join(target_dir, dirname + "-report.mtz")])
+    else:
+        model = model or first_existing([os.path.join(target_dir, "refine.pdb")])
+        refln = refln or first_existing([os.path.join(target_dir, "refine.mtz")])
+    return model, refln
+
+
+def find_latest_screen_final(target_dir):
+    """01-BUSTER/Cycle-<X>/shell.01/screen_final.txt with the largest X."""
+    best, best_n = None, -1
+    pattern = os.path.join(target_dir, "01-BUSTER", "Cycle-*", "shell.01", "screen_final.txt")
+    for path in glob.glob(pattern):
+        m = re.search(r"Cycle-(\d+)", path)
+        if m and int(m.group(1)) > best_n:
+            best, best_n = path, int(m.group(1))
+    return best
+
+
+def make_item(chain, resseq, resname, atoms, typ, severity, description):
+    return {"chain": chain, "resseq": int(resseq), "resname": resname,
+            "atoms": " ".join(atoms), "type": typ, "severity": float(severity),
+            "description": description}
+
+
+def section_end(ln, started):
+    return started and not ln.strip()
+
+
+def strip_alt(atom):
+    """CD1.A -> CD1"""
+    return re.sub(r"\.[A-Za-z0-9]$", "", atom)
+
+
+def delta_description(delta_sigma, actual, ideal):
+    return "\u0394/\u03c3=%.2f (actual %.1f\u00b0, ideal %.1f\u00b0)" % (delta_sigma, actual, ideal)
+
+
+def parse_geom_descriptor(desc, torsion):
+    """Return (chain, resseq, resname, atoms) for an angle/torsion descriptor, or None."""
+    pieces = []
+    for p in desc.strip().split("="):
+        m = PIECE_RE.match(p.strip())
+        if not m:
+            return None
+        pieces.append(m.groups())  # chain, resseq, atom, resname
+    if len(pieces) < (4 if torsion else 3):
+        return None
+    chain, resseq = pieces[0][0], pieces[0][1]
+    resname = next((p[3] for p in pieces if p[3]), "")
+    if torsion:
+        return chain, int(resseq), resname, [strip_alt(p[2]) for p in pieces[:4]]
+    centre = pieces[1]
+    if centre[0] is not None:
+        # cross-residue: target the central vertex residue/atom
+        return centre[0], int(centre[1]), centre[3] or resname, [strip_alt(centre[2])]
+    atoms = [strip_alt(pieces[1][2]), strip_alt(pieces[0][2]), strip_alt(pieces[2][2])]
+    return chain, int(resseq), resname, atoms
+
+
+def parse_screen_final(screen_final_path):
+    """Bond Angle, Torsion and top-15 Function Contrib items from a BUSTER screen_final.txt."""
+    with open(screen_final_path, errors="replace") as fh:
+        lines = fh.read().splitlines()
+    items = []
+    section, started, nfunc = None, False, 0
+    for ln in lines:
+        if HEADER_ANGLE in ln:
+            section, started = "Bond Angle", False
+            continue
+        if HEADER_TORSION in ln:
+            section, started = "Torsion", False
+            continue
+        if HEADER_FUNC in ln:
+            section, started = "Function Contrib", False
+            continue
+        if section is None:
+            continue
+        if section_end(ln, started):
+            section = None
+            continue
+        if section in ("Bond Angle", "Torsion"):
+            m = ANGLE_RE.match(ln)
+            if not m:
+                continue
+            started = True
+            actual, ideal, delta, sigma, ds = (float(x) for x in m.groups()[:5])
+            parsed = parse_geom_descriptor(m.group(6), section == "Torsion")
+            if not parsed:
+                continue
+            chain, resseq, resname, atoms = parsed
+            items.append(make_item(chain, resseq, resname, atoms, section, abs(ds),
+                                   delta_description(ds, actual, ideal)))
+        else:
+            m = FUNC_RE.match(ln)
+            if not m:
+                continue
+            started = True
+            if nfunc >= FUNC_TOP_N:
+                continue
+            nfunc += 1
+            ratio = float(m.group(1))
+            atom_raw = m.group(4)
+            items.append(make_item(m.group(2), int(m.group(3)), m.group(5), [strip_alt(atom_raw)],
+                                   "Function Contrib", ratio, "%.1fx median (%s)" % (ratio, atom_raw)))
+    return items
+
+
+def split_resname(tok):
+    """'BTYR' -> ('B', 'TYR'); 'ARG' -> ('', 'ARG')"""
+    return (tok[0], tok[1:]) if len(tok) == 4 else ("", tok)
+
+
+def parse_residue_field(field):
+    m = MP_RES_RE.match(field)
+    if not m:
+        return None
+    return m.group(1), int(m.group(2)), split_resname(m.group(3))[1]
+
+
+def read_lines(path):
+    try:
+        with open(path, errors="replace") as fh:
+            return fh.read().splitlines()
+    except OSError:
+        return []
+
+
+def is_hydrogen(atom):
+    return atom[:1] == "H" or (atom[:1].isdigit() and atom[1:2] == "H")
+
+
+def parse_rota(path):
+    items = []
+    for ln in read_lines(path):
+        parts = ln.split(":")
+        if len(parts) < 8 or parts[7].strip().upper() != "OUTLIER":
+            continue
+        res = parse_residue_field(parts[0])
+        if not res:
+            continue
+        try:
+            score = float(parts[2])
+        except ValueError:
+            continue
+        items.append(make_item(res[0], res[1], res[2], [], "Rotamer", score,
+                               "Rotamer outlier (score %s%%)" % parts[2].strip()))
+    return items
+
+
+def parse_rama(path):
+    items = []
+    for ln in read_lines(path):
+        parts = ln.split(":")
+        if len(parts) < 6 or parts[4].strip().upper() != "OUTLIER":
+            continue
+        res = parse_residue_field(parts[0])
+        if not res:
+            continue
+        try:
+            score = float(parts[1])
+        except ValueError:
+            continue
+        items.append(make_item(res[0], res[1], res[2], [], "Ramachandran", score,
+                               "Ramachandran outlier (%s, score %s%%, phi=%s, psi=%s)" % (
+                                   parts[5].strip(), parts[1].strip(), parts[2].strip(), parts[3].strip())))
+    return items
+
+
+def parse_cbeta(path):
+    items = []
+    for ln in read_lines(path):
+        parts = ln.split(":")
+        if len(parts) < 6:
+            continue
+        try:
+            resseq = int(parts[4].strip())
+            dev = float(parts[5].strip())
+        except ValueError:
+            continue
+        if dev > 0.25:
+            items.append(make_item(parts[3].strip(), resseq, parts[2].strip().upper(), ["CB"],
+                                   "C-beta", dev, "C-beta deviation %.3f \u00c5" % dev))
+    return items
+
+
+def parse_clash(path):
+    items, active = [], False
+    for ln in read_lines(path):
+        if "Bad Clashes >= 0.4 Angstrom:" in ln:
+            active = True
+            continue
+        if "clashscore =" in ln:
+            active = False
+            continue
+        if not active:
+            continue
+        m = CLASH_RE.match(ln)
+        if not m:
+            continue
+        c1, r1, t1, a1, c2, r2, t2, a2, ov = m.groups()
+        overlap = float(ov)
+        items.append(make_item(c1, int(r1), split_resname(t1)[1], [] if is_hydrogen(a1) else [a1],
+                               "Clash", overlap,
+                               "Clash %.3f \u00c5 with %s %s %s %s" % (overlap, c2, r2, split_resname(t2)[1], a2)))
+    return items
+
+
+def parse_molprobe_dir(molprobe_dir):
+    """Rotamer / Ramachandran / C-beta / Clash items from the molprobe/ .out files."""
+    items = []
+    if not os.path.isdir(molprobe_dir):
+        return items
+    for name, fn in (("rota.out", parse_rota), ("rama.out", parse_rama),
+                     ("cbeta.out", parse_cbeta), ("clash.out", parse_clash)):
+        path = os.path.join(molprobe_dir, name)
+        if os.path.isfile(path):
+            items += fn(path)
+    return items
+
+
+def count_by_type(items):
+    counts = {}
+    for it in items:
+        counts[it["type"]] = counts.get(it["type"], 0) + 1
+    return counts
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Visualise BUSTER geometry outliers in MIFit")
+    ap.add_argument("dir", nargs="?", default=".")
+    ap.add_argument("--manifest-out", help="write the manifest here instead of a temp file")
+    ap.add_argument("--no-launch", action="store_true", help="only write the manifest")
+    ap.add_argument("--mifit", help="path to the mifit executable")
+    a = ap.parse_args()
+
+    target_dir = os.path.abspath(a.dir)
+    if not os.path.isdir(target_dir):
+        sys.exit("visualise-geometry-mifit: not a directory: %s" % target_dir)
+
+    screen_final, molprobe = None, None
+    if os.path.isfile(os.path.join(target_dir, "index.html")):
+        mode = "report"
+        screen_final = first_existing([os.path.join(target_dir, "logs", "screen_final.txt")])
+        mp = os.path.join(target_dir, "molprobe")
+        molprobe = mp if os.path.isdir(mp) else None
+    elif os.path.isdir(os.path.join(target_dir, "01-BUSTER")):
+        mode = "refine"
+        screen_final = find_latest_screen_final(target_dir)
+    else:
+        sys.exit("visualise-geometry-mifit: %s has neither index.html (buster-report) nor 01-BUSTER/ (refine)"
+                 % target_dir)
+
+    model, refln = find_model_and_refln(target_dir, mode == "report")
+    if not model:
+        sys.exit("visualise-geometry-mifit: no model (BUSTER_model.cif or PDB) found in %s" % target_dir)
+
+    items = []
+    if screen_final:
+        items += parse_screen_final(screen_final)
+    if molprobe:
+        items += parse_molprobe_dir(molprobe)
+
+    manifest = {"mode": "geometry", "protein_pdb": model,
+                "mtz": [refln] if refln else [], "dictionaries": [], "items": items}
+
+    if a.manifest_out:
+        out = os.path.abspath(a.manifest_out)
+    else:
+        fd, out = tempfile.mkstemp(prefix="mifit-geometry-", suffix=".json")
+        os.close(fd)
+    with open(out, "w") as fh:
+        json.dump(manifest, fh, indent=2)
+
+    counts = count_by_type(items)
+    print("mode:           %s" % mode)
+    print("model:          %s" % model)
+    print("reflections:    %s" % (refln or "(none)"))
+    print("screen_final:   %s" % (screen_final or "(not found)"))
+    print("molprobe/:      %s" % ("found" if molprobe else "not found"))
+    print("items:          %d total%s" % (len(items), "".join(
+        "; %s=%d" % (k, v) for k, v in sorted(counts.items()))))
+    print("manifest:       %s" % out)
+    sys.stdout.flush()
+    if a.no_launch:
+        return 0
+
+    exe = a.mifit or shutil.which("mifit", path=os.path.dirname(os.path.abspath(__file__))) or shutil.which("mifit")
+    if not exe:
+        sys.exit("visualise-geometry-mifit: cannot find 'mifit' next to this script or on PATH")
+    return subprocess.call([exe, "--vis-manifest", out])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -815,6 +815,22 @@ public:
     }
     void SetCursor(unsigned int);
     void OpenAnyFile(const std::string &fname);
+
+    // Visualization Browser support (--vis-manifest workflows)
+    // Auto-FFT the precomputed 2Fo-Fc and Fo-Fc maps of an MTZ file without prompting.
+    bool loadMtzMapsAuto(const std::string &file);
+    // Load a coordinate file as a new model and return it (NULL on failure).
+    Molecule *loadModelForVis(const std::string &file);
+    // Smoothly centre the view on the atoms.
+    void visCenterOnAtoms(const std::vector<chemlib::MIAtom*> &atoms);
+    // Find chain/resseq in mol, put the named atoms (or the residue's default atom)
+    // on the atom stack and centre on them.  Returns false if the residue is missing.
+    bool visSelectItem(Molecule *mol, const std::string &chain, int resseq,
+                       const std::string &resname, const std::vector<std::string> &atomNames);
+    void visSetModelVisible(Molecule *mol, bool visible);
+    // Copy every non-water residue of 'from' to the end of 'into'.
+    bool visMergeResidues(Molecule *from, Molecule *into);
+    bool visHasModel(Molecule *mol);
     const QActionGroup *solidSurfCommonActionGroup() const
     {
         return solidsurfCommonActionGroup;

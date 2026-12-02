@@ -2,6 +2,10 @@
 
 #include <gemmi/mmread_gz.hpp>
 #include <gemmi/gz.hpp>
+#include <gemmi/read_cif.hpp>
+#include <gemmi/refln.hpp>
+#include <gemmi/cif2mtz.hpp>
+#include <gemmi/mtz.hpp>
 #include <gemmi/model.hpp>
 #include <gemmi/metadata.hpp>
 #include <gemmi/symmetry.hpp>
@@ -122,6 +126,31 @@ bool IsCifReflectionFile(const std::string &path)
         return false;
     CifContentKind kind = inspectCifContent(path);
     return kind == CifContentKind::Reflections;
+}
+
+bool ConvertCifReflectionsToMtz(const std::string &cifPath, const std::string &mtzPath, std::string &error)
+{
+    try
+    {
+        gemmi::cif::Document doc = gemmi::read_cif_gz(cifPath);
+        std::vector<gemmi::ReflnBlock> blocks = gemmi::as_refln_blocks(std::move(doc.blocks));
+        if (blocks.empty())
+        {
+            error = "no reflection data block in " + cifPath;
+            return false;
+        }
+        gemmi::Logger logger;
+        logger.callback = [](const std::string &msg) { Logger::debug("cif2mtz: %s", msg.c_str()); };
+        gemmi::CifToMtz converter;
+        gemmi::Mtz mtz = converter.auto_convert_block_to_mtz(blocks[0], logger, 'f');
+        mtz.write_to_file(mtzPath);
+        return true;
+    }
+    catch (const std::exception &e)
+    {
+        error = e.what();
+        return false;
+    }
 }
 
 bool IsGemmiCoordinateFile(const std::string &path)

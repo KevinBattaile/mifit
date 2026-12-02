@@ -15,6 +15,7 @@
 #include <map/maplib.h>
 
 #include "JobsView.h"
+#include "VisBrowser.h"
 #include "DictEditCanvas.h"
 #include "DisplayView.h"
 #include "EMap.h"
@@ -1271,12 +1272,80 @@ void MIMainWindow::AfterInit()
 #endif
 
     args.pop_front();
-    foreach (QString str, args)
+    std::string manifestPath;
+    for (int i = 0; i < args.size(); i++)
     {
-        arglist.push_back(str.toStdString());
+        const QString &str = args.at(i);
+        if (str == "--vis-manifest" && i + 1 < args.size())
+        {
+            manifestPath = args.at(++i).toStdString();
+        }
+        else if (str.startsWith("--vis-manifest="))
+        {
+            manifestPath = str.mid(QString("--vis-manifest=").size()).toStdString();
+        }
+        else
+        {
+            arglist.push_back(str.toStdString());
+        }
     }
     OpenFiles(arglist);
+    if (!manifestPath.empty())
+    {
+        openVisManifest(manifestPath);
+    }
+}
 
+bool MIMainWindow::openVisManifest(const std::string &path)
+{
+    VisManifest manifest;
+    std::string error;
+    if (!manifest.load(QFileInfo(QString::fromStdString(path)).absoluteFilePath().toStdString(), error))
+    {
+        Logger::log("--vis-manifest: %s", error.c_str());
+        QMessageBox::warning(this, "Visualization Browser", QString::fromStdString(error));
+        return false;
+    }
+    for (size_t i = 0; i < manifest.dictionaries.size(); i++)
+    {
+        MIFitDictionary()->LoadDictionary(manifest.dictionaries[i].c_str(), true);
+    }
+    if (currentMIGLWidget() == NULL)
+    {
+        newWindow();
+    }
+    MIGLWidget *view = currentMIGLWidget();
+    if (!view)
+    {
+        return false;
+    }
+    Molecule *receptor = NULL;
+    if (!manifest.proteinPdb.empty())
+    {
+        receptor = view->loadModelForVis(manifest.proteinPdb);
+        if (!receptor)
+        {
+            Logger::log("--vis-manifest: could not load %s", manifest.proteinPdb.c_str());
+        }
+    }
+    else
+    {
+        receptor = view->GetDisplaylist()->GetCurrentModel();
+    }
+    for (size_t i = 0; i < manifest.mtz.size(); i++)
+    {
+        view->loadMtzMapsAuto(manifest.mtz[i]);
+    }
+    VisBrowser *browser = new VisBrowser(view, manifest, receptor);
+    const bool rhofit = manifest.mode == "rhofit";
+    QDockWidget *dock = AddAsDockWidget(browser, "Visualization Browser", Qt::RightDockWidgetArea);
+    if (dock)
+    {
+        dock->setWindowTitle(rhofit ? "Visualization Browser (rhofit)" : "Visualization Browser (geometry)");
+        dock->show();
+        dock->raise();
+    }
+    return true;
 }
 
 
@@ -2097,8 +2166,21 @@ void MIMainWindow::createMenus()
                 for (int i = 0; i < displaylist->MapCount(); i++)
                 {
                     EMap *map = displaylist->GetMap(i);
-                    labels << QString("%1 [%2]").arg(map->MapID().c_str())
-                        .arg(map->isPredictedAsDifferenceMap() ? "Fo-Fc" : "2Fo-Fc");
+                    const QString kind = map->isDiffMap() ? "Fo-Fc" : "2Fo-Fc";
+                    if (!map->fColumnName.empty())
+                    {
+                        // e.g. "BUSTER_refln.cif [2Fo-Fc] (FWT)"
+                        QString base = QFileInfo(QString::fromStdString(map->mapName)).fileName();
+                        if (!base.contains('['))
+                        {
+                            base += QString(" [%1]").arg(kind);
+                        }
+                        labels << QString("%1 (%2)").arg(base, QString::fromStdString(map->fColumnName));
+                    }
+                    else
+                    {
+                        labels << QString("%1 [%2]").arg(map->MapID().c_str()).arg(kind);
+                    }
                 }
                 for (int i = 0; i < displaylist->MapCount(); i++)
                 {

@@ -96,6 +96,8 @@ public:
     void fill_surf_menu(QMenu*);
 
     void OpenFiles(const std::vector<std::string> &files, bool newWindow = false);
+    // Loads a --vis-manifest JSON file (model, maps, dictionaries) and opens the Visualization Browser dock.
+    bool openVisManifest(const std::string &path);
     static bool isPhaseFile(const std::string &fname);
 
     BatchJobManager *GetJobManager();

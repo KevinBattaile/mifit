@@ -79,8 +79,22 @@ protected:
      * Calculated in CalcRMS.
      */
     bool predictedAsDifferenceMap;
+    // set when the map type is known from the column labels (FWT vs DELFWT) so CalcRMS does not override it
+    bool diffMapForced = false;
 
 public:
+    // True for difference (Fo-Fc) maps, false for 2Fo-Fc style maps.
+    bool isDiffMap() const
+    {
+        return predictedAsDifferenceMap;
+    }
+
+    void setDifferenceMap(bool isDiff)
+    {
+        predictedAsDifferenceMap = isDiff;
+        diffMapForced = true;
+    }
+
     MapSettingsBase *GetSettings()
     {
         return settings;
