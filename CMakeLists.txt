@@ -618,6 +618,8 @@ add_library(ui STATIC
     apps/MIFit/ui/SaveModel.h
     apps/MIFit/ui/SelectCrystal.cpp
     apps/MIFit/ui/SelectCrystal.h
+    apps/MIFit/ui/StepRefineDialog.cpp
+    apps/MIFit/ui/StepRefineDialog.h
     apps/MIFit/ui/SelectCrystal.ui
     apps/MIFit/ui/SmilesDialog.cpp
     apps/MIFit/ui/SmilesDialog.h

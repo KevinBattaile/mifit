@@ -13,6 +13,7 @@
 #include "SaveModel.h"
 #include <QMouseEvent>
 #include "RamaPlot.h"
+#include "StepRefineDialog.h"
 #include <QOpenGLWidget>
 #include "opengl/Camera.h"
 
@@ -156,6 +157,7 @@ private:
     QPoint mouse, mousestart;
 
     // interactive drag-to-refine during a real-space refinement session
+    bool stepRefineRunning = false;
     bool realSpaceActive = false;
     EMap *realSpaceMap = NULL;
     bool realSpaceDragging = false;
@@ -249,6 +251,14 @@ public:
     void setRealSpaceMap(EMap *map)
     {
         realSpaceMap = map;
+    }
+
+    // Residue-by-residue real-space refinement driven by the Step Refine dialog.
+    // Returns false if it could not start (busy, refining, or no targets).
+    bool runStepRefine(const StepRefineOptions &options, StepRefineProgressBar *progress);
+    bool isStepRefining() const
+    {
+        return stepRefineRunning;
     }
 
     void SetFilename(const std::string &fname)
