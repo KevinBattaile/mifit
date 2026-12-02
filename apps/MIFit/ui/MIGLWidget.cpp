@@ -505,6 +505,9 @@ MIGLWidget::MIGLWidget(QWidget *parent)
     deleteAtomAction = popup_menu->addAction(tr("Delete atom"), this, SLOT(OnDeleteAtom()), QKeySequence(QKeySequence::Delete));
     popup_menu->addSeparator();
     refineRegionAction = popup_menu->addAction(tr("Refine Local Region"), this, SLOT(OnRefiRegion()));
+    refineRealSpaceAction = popup_menu->addAction(tr("Real-Space Refine Residue(s)\tCtrl+Alt+R"), this, SLOT(OnRefiRealSpace()));
+    refineRealSpaceZoneAction = popup_menu->addAction(tr("Real-Space Refine Zone (±1 Res)"), this, SLOT(OnRefiRealSpaceZone()));
+    healGeometryAction = popup_menu->addAction(tr("Heal Geometry"), this, SLOT(OnRefiHeal()));
     acceptRefineAction = popup_menu->addAction(tr("Accept Refine"), this, SLOT(OnRefiAccept()));
     cancelRefineAction = popup_menu->addAction(tr("Cancel Refine"), this, SLOT(OnRefiCancel()));
     popup_menu->addSeparator();
@@ -896,6 +899,25 @@ void MIGLWidget::paintGL()
 
     ModernShader::loadIdentityModelView();
     draw(nullptr);
+
+    // QOpenGLWidget has no renderText(); draw the picked-residue list with a QPainter pass
+    if (AtomStack && AtomStack->isVisible() && !AtomStack->empty())
+    {
+        QStringList lines = AtomStack->toStringList();
+        if (!lines.isEmpty())
+        {
+            QPainter overlay(this);
+            overlay.setRenderHint(QPainter::TextAntialiasing);
+            QFontMetrics fm(overlay.font());
+            int y = fm.ascent() + 4;
+            overlay.setPen(QColor(255, 255, 0));
+            foreach (QString line, lines)
+            {
+                overlay.drawText(6, y, line);
+                y += fm.lineSpacing();
+            }
+        }
+    }
 }
 
 void MIGLWidget::draw(QPainter *painter)
@@ -1099,6 +1121,15 @@ void MIGLWidget::OnMouseMove(QPoint point, Qt::MouseButtons buttons, Qt::Keyboar
 {
     MouseStillTime = 0;
     MouseInWindow = true;
+    if (realSpaceDragging)
+    {
+        if (buttons & Qt::LeftButton)
+        {
+            moveRealSpaceDrag(point);
+        }
+        mouse = point;
+        return;
+    }
     if (Application::instance()->GetXfitMouseMode())
     {
         MouseMoveXfit(point, buttons, modifiers);
@@ -6049,6 +6080,119 @@ void MIGLWidget::refineRange()
     }
 }
 
+EMap *MIGLWidget::realSpaceTargetMap()
+{
+    Displaylist *displaylist = GetDisplaylist();
+    EMap *fallback = NULL;
+    for (int i = 0; i < displaylist->MapCount(); i++)
+    {
+        EMap *map = displaylist->GetMap(i);
+        if (map == realSpaceMap && map->HasDensity())
+        {
+            return map;
+        }
+    }
+    for (int i = 0; i < displaylist->MapCount(); i++)
+    {
+        EMap *map = displaylist->GetMap(i);
+        if (!map->HasDensity())
+        {
+            continue;
+        }
+        if (!map->isPredictedAsDifferenceMap())
+        {
+            return map;
+        }
+        if (!fallback)
+        {
+            fallback = map;
+        }
+    }
+    return fallback;
+}
+
+void MIGLWidget::OnRefiRealSpace()
+{
+    realSpaceRefineSelection(false);
+}
+
+void MIGLWidget::OnRefiRealSpaceZone()
+{
+    realSpaceRefineSelection(true);
+}
+
+void MIGLWidget::realSpaceRefineSelection(bool expandByOne)
+{
+    if (MIBusyManager::instance()->Busy() || MIFitGeomRefiner()->IsRefining())
+    {
+        return;
+    }
+    EMap *map = realSpaceTargetMap();
+    if (!map)
+    {
+        Logger::message("Real-space refinement needs a map with density");
+        return;
+    }
+    MIAtom *a, *a2;
+    Residue *res1, *res2;
+    Molecule *node, *node2;
+    AtomStack->Pop(a, res1, node);
+    if (!a)
+    {
+        return;
+    }
+    res2 = res1;
+    AtomStack->Peek(a2, res2, node2);
+    if (a2 && node2 == node)
+    {
+        AtomStack->Pop(a2, res2, node2);
+    }
+    else
+    {
+        res2 = res1;
+    }
+    if (expandByOne)
+    {
+        // extend one residue N- and C-terminally within the same chain
+        for (Residue *r = node->residuesBegin(); r != NULL; r = r->next())
+        {
+            if (r->next() == res1)
+            {
+                res1 = r;
+                break;
+            }
+        }
+        if (res2->next())
+        {
+            res2 = res2->next();
+        }
+    }
+    GeomRefiner *refiner = MIFitGeomRefiner();
+    if (!refiner->SetRefiRes(res1, res2, node, map))
+    {
+        Logger::message("Set up Refinement failed - proabably because residue type  not in dictionary");
+        return;
+    }
+    refiner->RefineRealSpaceStaged();
+    // The session stays active: inspect the result, drag atoms into density
+    // (left-drag on a refined atom), then Accept or Reject from the Refine menu.
+    realSpaceActive = true;
+    Modify(true);
+    ReDraw();
+    doRefresh();
+}
+
+void MIGLWidget::OnUpdateRefiRealSpace(QAction *action)
+{
+    action->setEnabled(!AtomStack->empty() && realSpaceTargetMap() != NULL
+                       && MIFitGeomRefiner()->IsRefining() != true && MIBusyManager::instance()->Busy() == false);
+}
+
+void MIGLWidget::OnUpdateRefiRealSpaceZone(QAction *action)
+{
+    OnUpdateRefiRealSpace(action);
+}
+
 void MIGLWidget::OnRefiUndo()
 {
     if (MIBusyManager::instance()->Busy())
@@ -6183,6 +6327,8 @@ void MIGLWidget::acceptRefine()
         return;
     }
     MIFitGeomRefiner()->Accept();
+    realSpaceActive = false;
+    realSpaceDragging = false;
     batonatom = NULL;
     std::vector<MAP_POINT>().swap(PList); // was PList.clear();
 
@@ -6208,6 +6354,8 @@ void MIGLWidget::cancelRefine()
         return;
     }
     MIFitGeomRefiner()->Cancel();
+    realSpaceActive = false;
+    realSpaceDragging = false;
     _modified = true;
     ReDraw();
 }
@@ -10728,7 +10876,6 @@ void MIGLWidget::handleMousePress(QMouseEvent *e)
 
 void MIGLWidget::OnMousePress(QPoint pos, Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers)
 {
-    Q_UNUSED(buttons)
     Q_UNUSED(modifiers)
     mouse = pos;
     mousestart = mouse;
@@ -10736,6 +10883,18 @@ void MIGLWidget::OnMousePress(QPoint pos, Qt::MouseButtons buttons, Qt::Keyboard
     if (!MouseCaptured)
     {
         MouseCaptured = true;
+    }
+
+    // drop any stale drag state (e.g. a release that was never delivered)
+    realSpaceDragging = false;
+    realSpaceDragAtom = NULL;
+
+    // left-press on an atom of the real-space refinement target starts a drag
+    // instead of a camera rotation
+    if ((buttons & Qt::LeftButton) && !(buttons & (Qt::RightButton | Qt::MiddleButton))
+        && realSpaceActive && MIFitGeomRefiner()->IsRefining() && !TopView)
+    {
+        startRealSpaceDrag(pos);
     }
 
     if (pos.y() > 30)
@@ -10746,6 +10905,151 @@ void MIGLWidget::OnMousePress(QPoint pos, Qt::MouseButtons buttons, Qt::Keyboard
     {
         SetCursor(imhZCursor);
     }
+}
+
+bool MIGLWidget::startRealSpaceDrag(QPoint pos)
+{
+    GeomRefiner *refiner = MIFitGeomRefiner();
+    // hit-test against the live coordinates projected to the screen (same camera
+    // model as the drag mapping), picking the closest atom within 14 pixels
+    Vector3<float> eye(camera->getEye());
+    Vector3<float> view(camera->getViewVector());
+    Vector3<float> right(1.0F, 0.0F, 0.0F);
+    Vector3<float> up(0.0F, 1.0F, 0.0F);
+    camera->transformVector(right);
+    camera->transformVector(up);
+    const float focal = frustum->getFocalLength();
+    const float focalHeight = frustum->getFrustumHeight(focal);
+    const double maxDist2 = 14.0*14.0;
+
+    // rebuild the same projection/modelview the renderer uses (frustum + camera,
+    // which include pan and center-of-rotation offsets) and project through them
+    makeCurrent();
+    mi::opengl::Viewport *vp = stereoView->getViewport();
+    QMatrix4x4 proj, mv;
+    {
+        mi::opengl::ModernShader::pushProjection();
+        mi::opengl::ModernShader::pushModelView();
+        frustum->render(*vp);
+        camera->render();
+        proj = mi::opengl::ModernShader::projectionMatrix();
+        mv = mi::opengl::ModernShader::modelViewMatrix();
+        mi::opengl::ModernShader::popModelView();
+        mi::opengl::ModernShader::popProjection();
+    }
+    GLint glvp[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, glvp);
+    const QMatrix4x4 mvp = proj*mv;
+    const double dpr = devicePixelRatio();
+    // mouse position in device pixels, y flipped to the GL convention
+    const double mx = pos.x()*dpr;
+    const double my = glvp[3] - pos.y()*dpr;
+
+    MIAtom *atom = NULL;
+    double bestDist2 = maxDist2;
+    float bestScale = 1.0F;
+    std::vector<MIAtom*> candidates = refiner->GetRefiningAtoms();
+    for (size_t i = 0; i < candidates.size(); i++)
+    {
+        MIAtom *a = candidates[i];
+        Vector3<float> rel(a->x() - eye.x, a->y() - eye.y, a->z() - eye.z);
+        float depth = rel.x*view.x + rel.y*view.y + rel.z*view.z;
+        if (depth < 0.0F)
+        {
+            depth = -depth;
+        }
+        float dscale = 1.0F; // world size of a pixel relative to the focal plane
+        if (depth > 1.0F && focalHeight > 0.0F)
+        {
+            dscale = frustum->getFrustumHeight(depth)/focalHeight;
+        }
+        QVector4D clip = mvp*QVector4D(a->x(), a->y(), a->z(), 1.0F);
+        if (clip.w() <= 0.0F)
+        {
+            continue; // behind the camera
+        }
+        double sx = glvp[0] + (clip.x()/clip.w()*0.5 + 0.5)*glvp[2];
+        double sy = glvp[1] + (clip.y()/clip.w()*0.5 + 0.5)*glvp[3];
+        double dx = sx - mx;
+        double dy = sy - my;
+        double d2 = (dx*dx + dy*dy)/(dpr*dpr);
+        if (d2 <= bestDist2)
+        {
+            bestDist2 = d2;
+            atom = a;
+            bestScale = dscale;
+        }
+    }
+    if (atom == NULL)
+    {
+        return false;
+    }
+    realSpaceDragAtom = atom;
+    realSpaceDragStart[0] = atom->x();
+    realSpaceDragStart[1] = atom->y();
+    realSpaceDragStart[2] = atom->z();
+    realSpaceDragScale = bestScale;
+    realSpaceDragging = true;
+    SetCursor(imhTranslate);
+    return true;
+}
+
+void MIGLWidget::moveRealSpaceDrag(QPoint pos)
+{
+    if (!MIFitGeomRefiner()->IsRefining())
+    {
+        realSpaceDragging = false;
+        return;
+    }
+    // the total mouse movement since the press, mapped onto the screen-parallel
+    // plane through the atom's start position, keeps the atom under the cursor
+    Vector3<float> delta(mapToCamera(pos - mousestart));
+    delta.x *= realSpaceDragScale;
+    delta.y *= realSpaceDragScale;
+    delta.z *= realSpaceDragScale;
+    GeomRefiner *refiner = MIFitGeomRefiner();
+    refiner->setDragTarget(realSpaceDragAtom,
+                           realSpaceDragStart[0] + delta.x,
+                           realSpaceDragStart[1] + delta.y,
+                           realSpaceDragStart[2] + delta.z);
+    refiner->RefineRealSpace(60);
+    ReDraw();
+}
+
+void MIGLWidget::finishRealSpaceDrag()
+{
+    realSpaceDragging = false;
+    realSpaceDragAtom = NULL;
+    GeomRefiner *refiner = MIFitGeomRefiner();
+    refiner->clearDragTarget();
+    if (refiner->IsRefining())
+    {
+        // settle geometry and density without the pull
+        refiner->RefineRealSpaceStaged();
+    }
+    Modify(true);
+    UpdateCurrent();
+    ReDraw();
+    doRefresh();
+    SetCursor(imhCross);
+}
+
+void MIGLWidget::OnRefiHeal()
+{
+    if (MIBusyManager::instance()->Busy() || !MIFitGeomRefiner()->IsRefining())
+    {
+        return;
+    }
+    MIFitGeomRefiner()->RegularizeGeometry();
+    Modify(true);
+    UpdateCurrent();
+    ReDraw();
+    doRefresh();
+}
+
+void MIGLWidget::OnUpdateRefiHeal(QAction *action)
+{
+    action->setEnabled(MIFitGeomRefiner()->IsRefining() && realSpaceActive && MIBusyManager::instance()->Busy() == false);
 }
 
 void MIGLWidget::handleMouseRelease(QMouseEvent *e)
@@ -10759,6 +11063,17 @@ void MIGLWidget::handleMouseRelease(QMouseEvent *e)
 void MIGLWidget::OnMouseRelease(QPoint pos, Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers)
 {
     Q_UNUSED(modifiers)
+    if (realSpaceDragging)
+    {
+        // unconditional: end the drag whichever button is reported, moved or not
+        finishRealSpaceDrag();
+        MouseCaptured = false;
+        DragStart = false;
+        DraggingSlab = false;
+        DraggingRotate = false;
+        MIMainWindow::instance()->updateNavigator();
+        return;
+    }
     if (buttons & Qt::LeftButton)
     {
         Displaylist *models = GetDisplaylist();
@@ -12402,6 +12717,9 @@ void MIGLWidget::updatePopupMenu()
     deleteAtomAction->setEnabled(notEmptyStack);
 
     refineRegionAction->setEnabled(notEmptyStack && !isRefining && notBusy);
+    refineRealSpaceAction->setEnabled(notEmptyStack && !isRefining && notBusy && realSpaceTargetMap() != NULL);
+    refineRealSpaceZoneAction->setEnabled(notEmptyStack && !isRefining && notBusy && realSpaceTargetMap() != NULL);
+    healGeometryAction->setEnabled(isRefining && realSpaceActive && notBusy);
     acceptRefineAction->setEnabled(isRefining && notBusy);
     cancelRefineAction->setEnabled(isRefining && notBusy);
     saveAction->setEnabled(true);

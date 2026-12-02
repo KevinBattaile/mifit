@@ -1089,8 +1089,7 @@ void GLRenderer::drawBonds(std::vector<Bond> &bonds, int *color)
 
         foreach (float lineWidth, bondRenders.keys())
         {
-            glLineWidth(1.0f);
-            bondRenders[lineWidth].draw();
+            bondRenders[lineWidth].draw(lineWidth);
         }
         ModernShader::setLightingEnabled(prevLight);
     }
@@ -1143,7 +1142,6 @@ void GLRenderer::drawBondLine(const Vector3<float> &pos1, int color1, const Vect
     ModernShader::setLightingEnabled(false);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glLineWidth(1.0f);
 
     if (joinBondsOfSameColor && color1 == color2)
     {
@@ -1152,7 +1150,7 @@ void GLRenderer::drawBondLine(const Vector3<float> &pos1, int color1, const Vect
             { pos1.x, pos1.y, pos1.z, 0, 0, 1, c[0], c[1], c[2], c[3], 0, 0 },
             { pos2.x, pos2.y, pos2.z, 0, 0, 1, c[0], c[1], c[2], c[3], 0, 0 }
         };
-        ModernShader::drawVertices(GL_LINES, line, 2);
+        ModernShader::drawLines(line, 2, lineWidth);
     }
     else
     {
@@ -1165,7 +1163,7 @@ void GLRenderer::drawBondLine(const Vector3<float> &pos1, int color1, const Vect
                 { pos1.x, pos1.y, pos1.z, 0, 0, 1, c[0], c[1], c[2], c[3], 0, 0 },
                 { midPoint.x, midPoint.y, midPoint.z, 0, 0, 1, c[0], c[1], c[2], c[3], 0, 0 }
             };
-            ModernShader::drawVertices(GL_LINES, line, 2);
+            ModernShader::drawLines(line, 2, lineWidth);
         }
         {
             PushedName pushedName(2, pickingEnabled);
@@ -1174,7 +1172,7 @@ void GLRenderer::drawBondLine(const Vector3<float> &pos1, int color1, const Vect
                 { midPoint.x, midPoint.y, midPoint.z, 0, 0, 1, c[0], c[1], c[2], c[3], 0, 0 },
                 { pos2.x, pos2.y, pos2.z, 0, 0, 1, c[0], c[1], c[2], c[3], 0, 0 }
             };
-            ModernShader::drawVertices(GL_LINES, line, 2);
+            ModernShader::drawLines(line, 2, lineWidth);
         }
     }
     ModernShader::setLightingEnabled(prevLight);

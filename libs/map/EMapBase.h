@@ -582,6 +582,12 @@ public:
     //@}
     float avgrho(float fx, float fy, float fz);
     //@{
+    // trilinearly interpolate rho at a point in Cartesian coords and return
+    // the exact gradient of the interpolant (d rho / d x,y,z per Angstrom).
+    // rho is in map units (the rms of an FFT map is scaled to 50).
+    //@}
+    float rhoGradient(const float cart[3], float grad[3]);
+    //@{
     // return true if there are phases/structure factors.
     //@}
     bool HasPhases()

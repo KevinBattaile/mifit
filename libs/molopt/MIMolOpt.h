@@ -55,7 +55,7 @@ public:
     void Do();
     bool CanUndo()
     {
-        return SaveToken!=0 && geomsaver.NumberSets() > 1;
+        return SaveToken > 1 && geomsaver.NumberSets() > 1;
     }
 
     bool Undo();
@@ -70,6 +70,42 @@ public:
     void Cancel();
     void Accept();
     void Refine();
+    // Gradient-based real-space refinement into the current map (see MIMolOpt.cpp).
+    // blurRadius > 0 averages the density over a 7-point stencil (wider capture);
+    // useMap = false drops the density term (pure geometry heal).
+    int RefineRealSpace(int maxIterations = 300, float blurRadius = 0.0F, bool useMap = true, float bumpScale = 1.0F);
+    // Pure-geometry heal (untangle with soft bumps, then full-weight polish); no density.
+    int RegularizeGeometry();
+    // Non-frozen atoms of the current refinement target.
+    std::vector<chemlib::MIAtom*> GetRefiningAtoms();
+    // Heal geometry, broad density capture (blur 1.2 A), then sharp settle.
+    int RefineRealSpaceStaged();
+
+    // Spring-pull one atom of the refinement target towards a point (interactive
+    // drag-to-refine).  While set, RefineRealSpace() keeps full geometry weights,
+    // switches the map term off and adds E = 0.5*k_pull*|x - x_target|^2.
+    void setDragTarget(chemlib::MIAtom *atom, float x, float y, float z)
+    {
+        if (atom != dragAtom)
+        {
+            startDragAnchor(atom);
+        }
+        dragAtom = atom;
+        dragTarget[0] = x;
+        dragTarget[1] = y;
+        dragTarget[2] = z;
+    }
+
+    void clearDragTarget()
+    {
+        dragAtom = NULL;
+        dragCA = NULL;
+    }
+
+    bool IsDragging()
+    {
+        return dragAtom != NULL;
+    }
 
     long SetRefiRes(chemlib::Residue *res1, chemlib::Residue *res2, chemlib::MIMoleculeBase *model, EMapBase *emap = NULL);
 
@@ -224,6 +260,44 @@ protected:
     int minimize_constraints(std::vector<chemlib::Bond>&, unsigned int nbonds);
     int minimize_bumps(std::vector<chemlib::Bond>&, unsigned int nbumps);
     int minimize_map();
+    struct ChiralRestraint
+    {
+        chemlib::MIAtom *center, *a1, *a2, *a3;
+        double target; // target chiral volume (A^3), sign = handedness
+    };
+
+    struct OmegaRestraint
+    {
+        chemlib::MIAtom *a1, *a2, *a3, *a4;
+        double target; // radians, 0 (cis) or pi (trans)
+    };
+
+    struct PeptideCarbonyl
+    {
+        chemlib::MIAtom *ca, *c, *o, *n; // CA_i, C_i, O_i, N_(i+1)
+    };
+    std::vector<PeptideCarbonyl> peptideCarbonyls;
+
+    chemlib::MIAtom *dragAtom;
+    chemlib::MIAtom *dragCA = NULL; // CA tethered while a sidechain atom is dragged
+    float dragCAStart[3] = {0.0F, 0.0F, 0.0F};
+    void startDragAnchor(chemlib::MIAtom *atom);
+    float dragTarget[3];
+    float kPull;
+    float mapRms;
+    bool rsRestraintsBuilt;
+    double rsStartEGeom = 0.0;
+    double rsEndEGeom = 0.0;
+    unsigned rsTermMask = 0xFFu; // bit per energy term; used by the gradient self-check
+    bool rsGradChecked = false;
+    void checkRealSpaceGradient(const std::map<chemlib::MIAtom*, int> &index, const std::vector<chemlib::MIAtom*> &atoms);
+    float rsBumpScale = 1.0F;
+    int RefineRealSpaceImpl(int maxIterations, float blurRadius, bool useMap);
+    std::vector<ChiralRestraint> chiralRestraints;
+    std::vector<OmegaRestraint> omegaRestraints;
+    void buildRealSpaceRestraints(const std::map<chemlib::MIAtom*, int> &index);
+    double realSpaceEnergy(const std::map<chemlib::MIAtom*, int> &index, std::vector<double> *grad,
+                           double &egeom, double &emap, float blurRadius = 0.0F, bool useMap = true);
     int minimize_phipsi();
     int minimize_torsions();
 

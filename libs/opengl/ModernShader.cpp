@@ -750,6 +750,78 @@ void ModernShader::drawVertices(GLenum mode, const ModernVertex *vertices, int c
     res->program->release();
 }
 
+void ModernShader::drawLines(const ModernVertex *vertices, int count, float widthPixels)
+{
+    if (count < 2 || !vertices)
+        return;
+
+    QOpenGLContext *ctx = QOpenGLContext::currentContext();
+    if (widthPixels <= 1.0f || !ctx)
+    {
+        drawVertices(GL_LINES, vertices, count);
+        return;
+    }
+
+    GLint vp[4] = { 0, 0, 0, 0 };
+    ctx->functions()->glGetIntegerv(GL_VIEWPORT, vp);
+    float p11 = s_projection(1, 1);
+    if (vp[3] <= 0 || p11 == 0.0f)
+    {
+        drawVertices(GL_LINES, vertices, count);
+        return;
+    }
+    bool invertible = false;
+    QMatrix4x4 invMV = s_modelView.inverted(&invertible);
+    if (!invertible)
+    {
+        drawVertices(GL_LINES, vertices, count);
+        return;
+    }
+
+    std::vector<ModernVertex> quads;
+    quads.reserve((count / 2) * 6);
+    for (int i = 0; i + 1 < count; i += 2)
+    {
+        const ModernVertex &a = vertices[i];
+        const ModernVertex &b = vertices[i + 1];
+        QVector4D e1 = s_modelView * QVector4D(a.px, a.py, a.pz, 1.0f);
+        QVector4D e2 = s_modelView * QVector4D(b.px, b.py, b.pz, 1.0f);
+        QVector2D d(e2.x() - e1.x(), e2.y() - e1.y());
+        if (d.lengthSquared() < 1e-12f)
+            continue;
+        d.normalize();
+        QVector2D n(-d.y(), d.x());
+        float half = 0.5f * widthPixels;
+        QVector4D off[2];
+        const QVector4D *e[2] = { &e1, &e2 };
+        for (int k = 0; k < 2; ++k)
+        {
+            float w = (s_projection * *e[k]).w();
+            float perPixel = 2.0f * w / (p11 * vp[3]);
+            off[k] = QVector4D(n.x() * half * perPixel, n.y() * half * perPixel, 0.0f, 0.0f);
+        }
+        QVector4D c[4] = { e1 + off[0], e1 - off[0], e2 + off[1], e2 - off[1] };
+        ModernVertex v[4];
+        for (int k = 0; k < 4; ++k)
+        {
+            QVector4D m = invMV * c[k];
+            const ModernVertex &src = (k < 2) ? a : b;
+            v[k] = src;
+            v[k].px = m.x();
+            v[k].py = m.y();
+            v[k].pz = m.z();
+        }
+        quads.push_back(v[0]);
+        quads.push_back(v[1]);
+        quads.push_back(v[2]);
+        quads.push_back(v[2]);
+        quads.push_back(v[1]);
+        quads.push_back(v[3]);
+    }
+    if (!quads.empty())
+        drawVertices(GL_TRIANGLES, quads.data(), static_cast<int>(quads.size()));
+}
+
 void ModernShader::drawIndexed(GLenum mode, const ModernVertex *vertices, int vertexCount,
                                const unsigned int *indices, int indexCount,
                                bool useTexture, GLuint textureId)

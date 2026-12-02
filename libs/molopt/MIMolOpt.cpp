@@ -1,4 +1,7 @@
 #include <vector>
+#include <deque>
+#include <map>
+#include <cmath>
 #include <algorithm>
 #include <cfloat>
 
@@ -52,6 +55,11 @@ MIMolOpt::MIMolOpt()
     nucleic = 0;
     AutoFit = false;
     CurrentMap = NULL;
+    dragAtom = NULL;
+    dragTarget[0] = dragTarget[1] = dragTarget[2] = 0.0F;
+    kPull = 400.0F;
+    mapRms = 0.0F;
+    rsRestraintsBuilt = false;
     // Position 0 is empty and is used to mean no save set
     SaveToken = 0;
     BondWeight = AngleWeight = PlaneWeight = MapWeight = BumpWeight = TorsionWeight = 1.0F;
@@ -115,6 +123,964 @@ void MIMolOpt::Refine()
     db = StdevBonds();
     Logger::log("After: stdev bonds=%0.3f angles=%0.3f planes=%0.3f torsions=%0.3f",
                 db, da, dp, dt);
+}
+
+// Least-squares plane through the atoms in double precision: the normal is the
+// eigenvector of the covariance matrix with the smallest eigenvalue (Jacobi
+// rotations); pd = normal . centroid.  The normal sign is fixed so it is stable.
+static void fitPlaneDouble(const PLANE &p, double nrm[3], double &pd)
+{
+    double c[3] = {0.0, 0.0, 0.0};
+    for (int k = 0; k < p.natoms; k++)
+    {
+        c[0] += p.atoms[k]->x();
+        c[1] += p.atoms[k]->y();
+        c[2] += p.atoms[k]->z();
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        c[i] /= (double)p.natoms;
+    }
+    double m[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    for (int k = 0; k < p.natoms; k++)
+    {
+        double r[3] = {p.atoms[k]->x() - c[0], p.atoms[k]->y() - c[1], p.atoms[k]->z() - c[2]};
+        for (int i = 0; i < 3; i++)
+        {
+            for (int j = 0; j < 3; j++)
+            {
+                m[i][j] += r[i]*r[j];
+            }
+        }
+    }
+    double v[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int sweep = 0; sweep < 50; sweep++)
+    {
+        double off = fabs(m[0][1]) + fabs(m[0][2]) + fabs(m[1][2]);
+        if (off < 1e-14)
+        {
+            break;
+        }
+        for (int pq = 0; pq < 3; pq++)
+        {
+            int a = pq == 2 ? 1 : 0;
+            int b = pq == 0 ? 1 : 2;
+            if (pq == 1)
+            {
+                a = 0;
+                b = 2;
+            }
+            if (fabs(m[a][b]) < 1e-300)
+            {
+                continue;
+            }
+            double theta = (m[b][b] - m[a][a])/(2.0*m[a][b]);
+            double t = (theta >= 0 ? 1.0 : -1.0)/(fabs(theta) + sqrt(theta*theta + 1.0));
+            double cs = 1.0/sqrt(t*t + 1.0), sn = t*cs;
+            for (int k = 0; k < 3; k++)
+            {
+                double akp = m[k][a], akq = m[k][b];
+                m[k][a] = cs*akp - sn*akq;
+                m[k][b] = sn*akp + cs*akq;
+            }
+            for (int k = 0; k < 3; k++)
+            {
+                double apk = m[a][k], aqk = m[b][k];
+                m[a][k] = cs*apk - sn*aqk;
+                m[b][k] = sn*apk + cs*aqk;
+            }
+            for (int k = 0; k < 3; k++)
+            {
+                double vkp = v[k][a], vkq = v[k][b];
+                v[k][a] = cs*vkp - sn*vkq;
+                v[k][b] = sn*vkp + cs*vkq;
+            }
+        }
+    }
+    int best = 0;
+    for (int i = 1; i < 3; i++)
+    {
+        if (m[i][i] < m[best][best])
+        {
+            best = i;
+        }
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        nrm[i] = v[i][best];
+    }
+    pd = nrm[0]*c[0] + nrm[1]*c[1] + nrm[2]*c[2];
+}
+
+// Energy (and optionally gradient) for real-space refinement:
+//   E_total = E_geom - w_map * sum_i(Z_i * rho(x_i)/rms)
+// E_geom is a sum of weighted harmonic terms (d/sigma)^2 over bonds, 1-3 angle
+// distances, planes (least-squares plane, exact gradient), bumps and CA/end
+// constraints, plus chiral volume and peptide omega restraints that keep the
+// starting handedness and cis/trans state.  During a drag the grabbed atom is
+// pinned at its target (not in index) and the geometry and map weights are x0.1.
+// Torsion and phi/psi terms are not part of the analytical energy.
+double MIMolOpt::realSpaceEnergy(const std::map<MIAtom*, int> &index, std::vector<double> *grad,
+                                 double &egeom, double &emap, float blurRadius, bool useMap)
+{
+    egeom = 0.0;
+    emap = 0.0;
+
+    auto addGrad = [&](MIAtom *a, double gx, double gy, double gz)
+                   {
+                       if (!grad)
+                       {
+                           return;
+                       }
+                       std::map<MIAtom*, int>::const_iterator it = index.find(a);
+                       if (it == index.end())
+                       {
+                           return;
+                       }
+                       (*grad)[3*it->second] += gx;
+                       (*grad)[3*it->second + 1] += gy;
+                       (*grad)[3*it->second + 2] += gz;
+                   };
+
+    // harmonic restraint on the distance between a1 and a2; if onlyShort is set
+    // the restraint is one-sided (bumps) and zero beyond ideal - 0.05
+    auto restrainDistance = [&](MIAtom *a1, MIAtom *a2, double ideal, double tolerance, double weight, bool onlyShort)
+                            {
+                                double dx = a1->x() - a2->x();
+                                double dy = a1->y() - a2->y();
+                                double dz = a1->z() - a2->z();
+                                double r = sqrt(dx*dx + dy*dy + dz*dz);
+                                if (r < 0.01)
+                                {
+                                    return;
+                                }
+                                double d = r - ideal;
+                                if (onlyShort)
+                                {
+                                    d += 0.05;
+                                    if (d >= 0.0)
+                                    {
+                                        return;
+                                    }
+                                }
+                                double sigma = std::max((double)tolerance, 0.005);
+                                double s2 = sigma*sigma;
+                                egeom += weight*d*d/s2;
+                                double g = 2.0*weight*d/(s2*r);
+                                addGrad(a1, g*dx, g*dy, g*dz);
+                                addGrad(a2, -g*dx, -g*dy, -g*dz);
+                            };
+
+    // while dragging, bonds/angles/planes are softened so the residue follows the
+    // cursor; chiral, omega and bump restraints stay at full strength
+    const double dragScale = 1.0; // geometry stays at full strength while dragging
+    const double bondW = BondWeight*dragScale;
+    const double angleW = AngleWeight*dragScale;
+    const double bumpW = BumpWeight*dragScale*rsBumpScale;
+    const double planeW = PlaneWeight*dragScale;
+
+    if (BondWeight > 0 && (rsTermMask & 1))
+    {
+        for (size_t i = 0; i < dict.RefiBonds.size(); i++)
+        {
+            const Bond &b = dict.RefiBonds[i];
+            if (b.ideal_length > 0.01F)
+            {
+                restrainDistance(b.getAtom1(), b.getAtom2(), b.ideal_length, b.tolerance, bondW, false);
+            }
+        }
+        for (size_t i = 0; i < dict.RefiConstraints.size(); i++)
+        {
+            const Bond &b = dict.RefiConstraints[i];
+            // positional tethers (CA etc. to a frozen copy of the starting coordinates)
+            // are skipped for the refined selection so it can move freely into density
+            if ((b.getAtom2()->type() & AtomType::DUMMYATOM) && index.find(b.getAtom1()) != index.end())
+            {
+                continue;
+            }
+            restrainDistance(b.getAtom1(), b.getAtom2(), b.ideal_length, b.tolerance, bondW, false);
+        }
+    }
+    if (AngleWeight > 0 && (rsTermMask & 2))
+    {
+        for (size_t i = 0; i < dict.RefiAngles.size(); i++)
+        {
+            const ANGLE &a = dict.RefiAngles[i];
+            if (a.ideal_angle > 0.01F) // angles are restrained by their 1-3 distance
+            {
+                restrainDistance(a.getAtom1(), a.atom3, a.ideal_angle, a.tolerance, angleW, false);
+            }
+        }
+    }
+    if (BumpWeight > 0 && (rsTermMask & 4))
+    {
+        for (size_t i = 0; i < dict.RefiBumps.size(); i++)
+        {
+            const Bond &b = dict.RefiBumps[i];
+            restrainDistance(b.getAtom1(), b.getAtom2(), b.ideal_length, b.tolerance, bumpW, true);
+        }
+    }
+    if (PlaneWeight > 0 && (rsTermMask & 8))
+    {
+        for (size_t i = 0; i < dict.RefiPlanes.size(); i++)
+        {
+            PLANE &p = dict.RefiPlanes[i];
+            if (p.natoms < 3)
+            {
+                continue;
+            }
+            double nrm[3], pd;
+            fitPlaneDouble(p, nrm, pd);
+            double sigma = std::max((double)p.tolerance, 0.005);
+            double s2 = sigma*sigma;
+            for (int j = 0; j < p.natoms; j++)
+            {
+                MIAtom *a = p.atoms[j];
+                double d = a->x()*nrm[0] + a->y()*nrm[1] + a->z()*nrm[2] - pd;
+                egeom += planeW*d*d/s2;
+                double g = 2.0*planeW*d/s2;
+                addGrad(a, g*nrm[0], g*nrm[1], g*nrm[2]);
+            }
+        }
+    }
+
+    // peptide carbonyl sp2 geometry: CA, C, O and N(i+1) coplanar (sigma 0.02) and
+    // the O...N 1-3 distance fixed at 2.25 A (sigma 0.03) so density cannot fold O
+    // toward the next nitrogen
+    for (size_t i = 0; i < peptideCarbonyls.size(); i++)
+    {
+        const PeptideCarbonyl &pc = peptideCarbonyls[i];
+        if (rsTermMask & 2)
+        {
+            restrainDistance(pc.o, pc.n, 2.25, 0.03, angleW, false);
+        }
+        if (PlaneWeight > 0 && (rsTermMask & 8))
+        {
+            MIAtom *pa[4] = {pc.ca, pc.c, pc.o, pc.n};
+            PLANE tp;
+            tp.atoms = pa;
+            tp.natoms = 4;
+            double nrm[3], pd;
+            fitPlaneDouble(tp, nrm, pd);
+            const double s2 = 0.02*0.02;
+            for (int j = 0; j < 4; j++)
+            {
+                MIAtom *a = pa[j];
+                double d = a->x()*nrm[0] + a->y()*nrm[1] + a->z()*nrm[2] - pd;
+                egeom += planeW*d*d/s2;
+                double g = 2.0*planeW*d/s2;
+                addGrad(a, g*nrm[0], g*nrm[1], g*nrm[2]);
+            }
+        }
+    }
+
+    if (CurrentMap && CurrentMap->HasDensity() && (rsTermMask & 16))
+    {
+        // 3.5x the slider weight so map forces seat atoms without overpowering the
+        // covalent restraints; density is switched off while dragging (spring pull) or
+        // in the geometry-heal stage
+        const double wMap = (dragAtom || !useMap) ? 0.0 : 3.5*GetMapWeightI();
+        // normalize by the map rms (map values are scaled so that 1 sigma = 50)
+        const double sigmaMap = mapRms > 0.0F ? mapRms : 50.0;
+        // 7-point stencil: centre plus +-blurRadius along each axis
+        static const float stencil[7][3] = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        const bool blur = blurRadius > 0.0F;
+        const int npts = blur ? 7 : 1;
+        for (std::map<MIAtom*, int>::const_iterator it = index.begin(); wMap > 0.0 && it != index.end(); ++it)
+        {
+            MIAtom *a = it->first;
+            double z = ZByName(a->name());
+            if (z < 1.5)
+            {
+                continue; // hydrogens do not contribute density
+            }
+            z /= 6.7; // relative to the average protein atom
+            double rho = 0.0;
+            double drho[3] = {0.0, 0.0, 0.0};
+            for (int p = 0; p < npts; p++)
+            {
+                float cart[3] = {a->x() + blurRadius*stencil[p][0],
+                                 a->y() + blurRadius*stencil[p][1],
+                                 a->z() + blurRadius*stencil[p][2]};
+                float g3[3];
+                double r = CurrentMap->rhoGradient(cart, g3);
+                double w = blur ? (p == 0 ? 0.4 : 0.1) : 1.0;
+                rho += w*r;
+                for (int k = 0; k < 3; k++)
+                {
+                    drho[k] += w*g3[k];
+                }
+            }
+            double s = wMap*z/sigmaMap;
+            emap -= s*rho;
+            addGrad(a, -s*drho[0], -s*drho[1], -s*drho[2]);
+        }
+    }
+
+    // chiral volume restraints: V = (a1-c).((a2-c)x(a3-c)) harmonic about its
+    // initial handedness so that L-amino acids cannot be inverted
+    const double chiralSigma = 0.2;
+    for (size_t i = 0; (rsTermMask & 32) && i < chiralRestraints.size(); i++)
+    {
+        const ChiralRestraint &cr = chiralRestraints[i];
+        double a[3] = {cr.a1->x() - cr.center->x(), cr.a1->y() - cr.center->y(), cr.a1->z() - cr.center->z()};
+        double b[3] = {cr.a2->x() - cr.center->x(), cr.a2->y() - cr.center->y(), cr.a2->z() - cr.center->z()};
+        double c[3] = {cr.a3->x() - cr.center->x(), cr.a3->y() - cr.center->y(), cr.a3->z() - cr.center->z()};
+        double bc[3] = {b[1]*c[2] - b[2]*c[1], b[2]*c[0] - b[0]*c[2], b[0]*c[1] - b[1]*c[0]};
+        double ca[3] = {c[1]*a[2] - c[2]*a[1], c[2]*a[0] - c[0]*a[2], c[0]*a[1] - c[1]*a[0]};
+        double ab[3] = {a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]};
+        double v = a[0]*bc[0] + a[1]*bc[1] + a[2]*bc[2];
+        double dv = v - cr.target;
+        egeom += dv*dv/(chiralSigma*chiralSigma);
+        double g = 2.0*dv/(chiralSigma*chiralSigma);
+        addGrad(cr.a1, g*bc[0], g*bc[1], g*bc[2]);
+        addGrad(cr.a2, g*ca[0], g*ca[1], g*ca[2]);
+        addGrad(cr.a3, g*ab[0], g*ab[1], g*ab[2]);
+        addGrad(cr.center, -g*(bc[0] + ca[0] + ab[0]), -g*(bc[1] + ca[1] + ab[1]), -g*(bc[2] + ca[2] + ab[2]));
+    }
+
+    // peptide omega restraints (harmonic in the torsion, about cis or trans)
+    const double omegaSigma = 0.1; // radians
+    for (size_t i = 0; (rsTermMask & 64) && i < omegaRestraints.size(); i++)
+    {
+        const OmegaRestraint &om = omegaRestraints[i];
+        double r1[3] = {om.a1->x(), om.a1->y(), om.a1->z()};
+        double r2[3] = {om.a2->x(), om.a2->y(), om.a2->z()};
+        double r3[3] = {om.a3->x(), om.a3->y(), om.a3->z()};
+        double r4[3] = {om.a4->x(), om.a4->y(), om.a4->z()};
+        double f[3], gv[3], h[3];
+        for (int k = 0; k < 3; k++)
+        {
+            f[k] = r1[k] - r2[k];
+            gv[k] = r2[k] - r3[k];
+            h[k] = r4[k] - r3[k];
+        }
+        // A = F x G, B = H x G
+        double A[3] = {f[1]*gv[2] - f[2]*gv[1], f[2]*gv[0] - f[0]*gv[2], f[0]*gv[1] - f[1]*gv[0]};
+        double B[3] = {h[1]*gv[2] - h[2]*gv[1], h[2]*gv[0] - h[0]*gv[2], h[0]*gv[1] - h[1]*gv[0]};
+        double A2 = A[0]*A[0] + A[1]*A[1] + A[2]*A[2];
+        double B2 = B[0]*B[0] + B[1]*B[1] + B[2]*B[2];
+        double G2 = gv[0]*gv[0] + gv[1]*gv[1] + gv[2]*gv[2];
+        if (A2 < 1e-8 || B2 < 1e-8 || G2 < 1e-8)
+        {
+            continue;
+        }
+        double G = sqrt(G2);
+        double cosPhi = A[0]*B[0] + A[1]*B[1] + A[2]*B[2];
+        double sinPhi = G*(f[0]*B[0] + f[1]*B[1] + f[2]*B[2]);
+        double phi = atan2(sinPhi, cosPhi);
+        double dphi = phi - om.target;
+        while (dphi > M_PI)
+        {
+            dphi -= 2.0*M_PI;
+        }
+        while (dphi < -M_PI)
+        {
+            dphi += 2.0*M_PI;
+        }
+        egeom += dphi*dphi/(omegaSigma*omegaSigma);
+        double dEdphi = -2.0*dphi/(omegaSigma*omegaSigma); // phi above has the opposite sign to the Blondel-Karplus convention of g1..g4
+        double fg = (f[0]*gv[0] + f[1]*gv[1] + f[2]*gv[2])/(A2*G);
+        double hg = (h[0]*gv[0] + h[1]*gv[1] + h[2]*gv[2])/(B2*G);
+        double g1[3], g2[3], g3[3], g4[3];
+        for (int k = 0; k < 3; k++)
+        {
+            g1[k] = -G/A2*A[k];
+            g4[k] = G/B2*B[k];
+            g2[k] = -g1[k] + fg*A[k] - hg*B[k];
+            g3[k] = -g4[k] - fg*A[k] + hg*B[k];
+        }
+        addGrad(om.a1, dEdphi*g1[0], dEdphi*g1[1], dEdphi*g1[2]);
+        addGrad(om.a2, dEdphi*g2[0], dEdphi*g2[1], dEdphi*g2[2]);
+        addGrad(om.a3, dEdphi*g3[0], dEdphi*g3[1], dEdphi*g3[2]);
+        addGrad(om.a4, dEdphi*g4[0], dEdphi*g4[1], dEdphi*g4[2]);
+    }
+
+    // harmonic spring on the dragged atom: E = 0.5*k*|x - x_target|^2
+    if (dragAtom && (rsTermMask & 128) && index.find(dragAtom) != index.end())
+    {
+        double dx = dragAtom->x() - dragTarget[0];
+        double dy = dragAtom->y() - dragTarget[1];
+        double dz = dragAtom->z() - dragTarget[2];
+        egeom += 0.5*kPull*(dx*dx + dy*dy + dz*dz);
+        addGrad(dragAtom, kPull*dx, kPull*dy, kPull*dz);
+    }
+    // sidechain drag: harmonic anchor keeps CA at its starting position
+    if (dragAtom && dragCA && (rsTermMask & 128) && index.find(dragCA) != index.end())
+    {
+        const double kCA = 300.0;
+        double dx = dragCA->x() - dragCAStart[0];
+        double dy = dragCA->y() - dragCAStart[1];
+        double dz = dragCA->z() - dragCAStart[2];
+        egeom += 0.5*kCA*(dx*dx + dy*dy + dz*dz);
+        addGrad(dragCA, kCA*dx, kCA*dy, kCA*dz);
+    }
+    return egeom + emap;
+}
+
+// Called when a new drag starts: tether the residue's CA if a sidechain atom is grabbed.
+void MIMolOpt::startDragAnchor(MIAtom *atom)
+{
+    dragCA = NULL;
+    if (!atom || !IsRefining())
+    {
+        return;
+    }
+    const std::string name = atom->name();
+    if (name == "N" || name == "CA" || name == "C" || name == "O")
+    {
+        return;
+    }
+    Residue *res = RefiRes;
+    for (int n = 0; Monomer::isValid(res) && n < nRefiRes; n++, res = res->next())
+    {
+        for (int i = 0; i < res->atomCount(); i++)
+        {
+            if (res->atom(i) == atom)
+            {
+                MIAtom *ca = const_cast<MIAtom*>(res->atomByName("CA"));
+                if (ca && ca != atom)
+                {
+                    dragCA = ca;
+                    dragCAStart[0] = ca->x();
+                    dragCAStart[1] = ca->y();
+                    dragCAStart[2] = ca->z();
+                }
+                return;
+            }
+        }
+    }
+}
+
+// Debug self-check: compares the analytical gradient of every energy term with
+// central finite differences (eps = 1e-4) and logs only terms that disagree.
+void MIMolOpt::checkRealSpaceGradient(const std::map<MIAtom*, int> &index, const std::vector<MIAtom*> &atoms)
+{
+    static const char *names[8] = {"bonds/constraints", "1-3 angles", "bumps", "planes", "map density",
+                                   "chiral volume", "omega torsion", "drag spring + CA tether"};
+    const double eps = 1e-4;
+    const size_t dim = 3*atoms.size();
+    if (atoms.empty())
+    {
+        return;
+    }
+    const unsigned savedMask = rsTermMask;
+    MIAtom *savedDrag = dragAtom;
+    MIAtom *savedCA = dragCA;
+    float savedTarget[3] = {dragTarget[0], dragTarget[1], dragTarget[2]};
+    float savedCAStart[3] = {dragCAStart[0], dragCAStart[1], dragCAStart[2]};
+    bool anyFailed = false;
+
+    for (int term = 0; term < 8; term++)
+    {
+        rsTermMask = 1u << term;
+        if (term == 7)
+        {
+            dragAtom = atoms[0];
+            dragCA = atoms.size() > 1 ? atoms[1] : NULL;
+            dragTarget[0] = atoms[0]->x() + 1.0F;
+            dragTarget[1] = atoms[0]->y() - 0.5F;
+            dragTarget[2] = atoms[0]->z() + 0.25F;
+            if (dragCA)
+            {
+                dragCAStart[0] = dragCA->x() + 0.1F;
+                dragCAStart[1] = dragCA->y();
+                dragCAStart[2] = dragCA->z() - 0.1F;
+            }
+        }
+        else
+        {
+            dragAtom = NULL;
+            dragCA = NULL;
+        }
+        double eg = 0.0, em = 0.0;
+        std::vector<double> grad(dim, 0.0);
+        realSpaceEnergy(index, &grad, eg, em, 0.0F, true);
+        double maxAnalytic = 0.0;
+        for (size_t j = 0; j < dim; j++)
+        {
+            maxAnalytic = std::max(maxAnalytic, fabs(grad[j]));
+        }
+        if (maxAnalytic == 0.0 && eg == 0.0 && em == 0.0)
+        {
+            continue; // term inactive for this selection
+        }
+        double worst = 0.0;
+        const size_t stride = std::max((size_t)1, dim/45);
+        for (size_t c = 0; c < dim; c += stride)
+        {
+            MIAtom *a = atoms[c/3];
+            const int k = (int)(c%3);
+            const float orig[3] = {a->x(), a->y(), a->z()};
+            float p[3] = {orig[0], orig[1], orig[2]};
+            p[k] = orig[k] + (float)eps;
+            a->setPosition(p[0], p[1], p[2]);
+            const double xp = (k == 0 ? a->x() : k == 1 ? a->y() : a->z());
+            double egp, emp;
+            double ep = realSpaceEnergy(index, NULL, egp, emp, 0.0F, true);
+            p[k] = orig[k] - (float)eps;
+            a->setPosition(p[0], p[1], p[2]);
+            const double xm = (k == 0 ? a->x() : k == 1 ? a->y() : a->z());
+            double ee = realSpaceEnergy(index, NULL, egp, emp, 0.0F, true);
+            a->setPosition(orig[0], orig[1], orig[2]);
+            if (xp == xm)
+            {
+                continue;
+            }
+            const double numeric = (ep - ee)/(xp - xm);
+            const double rel = fabs(grad[c] - numeric)/std::max(std::max(fabs(grad[c]), fabs(numeric)), 1e-2);
+            worst = std::max(worst, rel);
+        }
+        if (worst > 1e-3)
+        {
+            anyFailed = true;
+            Logger::log("Real-space gradient check FAILED for %s: max relative error %0.3g", names[term], worst);
+        }
+    }
+    rsTermMask = savedMask;
+    dragAtom = savedDrag;
+    dragCA = savedCA;
+    for (int k = 0; k < 3; k++)
+    {
+        dragTarget[k] = savedTarget[k];
+        dragCAStart[k] = savedCAStart[k];
+    }
+    if (anyFailed)
+    {
+        Logger::log("Real-space gradient check: analytical gradient disagrees with finite differences (see above)");
+    }
+}
+
+// Build the chiral volume and omega restraints from the current (starting)
+// geometry of the refinement target; handedness and cis/trans are preserved.
+void MIMolOpt::buildRealSpaceRestraints(const std::map<MIAtom*, int> &index)
+{
+    chiralRestraints.clear();
+    omegaRestraints.clear();
+    peptideCarbonyls.clear();
+    auto find = [](Residue *r, const char *name)
+                {
+                    return const_cast<MIAtom*>(r->atomByName(name));
+                };
+    auto movable = [&](MIAtom *a)
+                   {
+                       return index.find(a) != index.end();
+                   };
+    auto addChiral = [&](MIAtom *c, MIAtom *a1, MIAtom *a2, MIAtom *a3)
+                     {
+                         if (!c || !a1 || !a2 || !a3
+                             || !(movable(c) || movable(a1) || movable(a2) || movable(a3)))
+                         {
+                             return;
+                         }
+                         double a[3] = {a1->x() - c->x(), a1->y() - c->y(), a1->z() - c->z()};
+                         double b[3] = {a2->x() - c->x(), a2->y() - c->y(), a2->z() - c->z()};
+                         double d[3] = {a3->x() - c->x(), a3->y() - c->y(), a3->z() - c->z()};
+                         double v = a[0]*(b[1]*d[2] - b[2]*d[1]) + a[1]*(b[2]*d[0] - b[0]*d[2]) + a[2]*(b[0]*d[1] - b[1]*d[0]);
+                         if (fabs(v) < 0.5)
+                         {
+                             return; // planar or degenerate, nothing to protect
+                         }
+                         ChiralRestraint cr;
+                         cr.center = c;
+                         cr.a1 = a1;
+                         cr.a2 = a2;
+                         cr.a3 = a3;
+                         cr.target = (v > 0 ? 1.0 : -1.0)*std::min(std::max(fabs(v), 2.0), 3.0);
+                         chiralRestraints.push_back(cr);
+                     };
+
+    Residue *res = RefiRes;
+    for (int n = 0; Monomer::isValid(res) && n < nRefiRes; n++, res = res->next())
+    {
+        addChiral(find(res, "CA"), find(res, "N"), find(res, "C"), find(res, "CB"));
+        if (res->type() == "ILE")
+        {
+            addChiral(find(res, "CB"), find(res, "CA"), find(res, "CG1"), find(res, "CG2"));
+        }
+        else if (res->type() == "THR")
+        {
+            addChiral(find(res, "CB"), find(res, "CA"), find(res, "OG1"), find(res, "CG2"));
+        }
+    }
+
+    // omega of every peptide bond touching the target, including the flanking ones
+    Residue *start = RefiRes;
+    if (Monomer::isValid(RefiRes->prev()))
+    {
+        start = RefiRes->prev();
+    }
+    Residue *last = RefiRes;
+    for (int n = 1; n < nRefiRes && Monomer::isValid(last->next()); n++)
+    {
+        last = last->next();
+    }
+    for (res = start; Monomer::isValid(res); res = res->next())
+    {
+        Residue *nxt = res->next();
+        if (Monomer::isValid(nxt))
+        {
+            MIAtom *ca1 = find(res, "CA"), *c1 = find(res, "C");
+            MIAtom *n2 = find(nxt, "N"), *ca2 = find(nxt, "CA");
+            if (ca1 && c1 && n2 && ca2
+                && (movable(ca1) || movable(c1) || movable(n2) || movable(ca2)))
+            {
+                double dx = c1->x() - n2->x(), dy = c1->y() - n2->y(), dz = c1->z() - n2->z();
+                if (dx*dx + dy*dy + dz*dz < 4.0) // bonded
+                {
+                    // cis when CA(i) and CA(i+1) lie on the same side of the C-N bond
+                    double dot = (ca1->x() - c1->x())*(ca2->x() - n2->x())
+                                 + (ca1->y() - c1->y())*(ca2->y() - n2->y())
+                                 + (ca1->z() - c1->z())*(ca2->z() - n2->z());
+                    OmegaRestraint om;
+                    om.a1 = ca1;
+                    om.a2 = c1;
+                    om.a3 = n2;
+                    om.a4 = ca2;
+                    om.target = dot > 0.0 ? 0.0 : M_PI;
+                    omegaRestraints.push_back(om);
+                    MIAtom *o1 = find(res, "O");
+                    if (o1)
+                    {
+                        PeptideCarbonyl pc;
+                        pc.ca = ca1;
+                        pc.c = c1;
+                        pc.o = o1;
+                        pc.n = n2;
+                        peptideCarbonyls.push_back(pc);
+                    }
+                }
+            }
+        }
+        if (res == last)
+        {
+            break;
+        }
+    }
+    rsRestraintsBuilt = true;
+}
+
+// Minimize E_total = E_geom - w_map * sum_i(Z_i * rho(x_i)) over the atoms of
+// the current refinement target with L-BFGS.  Atoms of neighbouring residues
+// (and FREEZE atoms) are kept fixed.  The result is left in the refinement
+// state, so Accept()/Cancel()/Undo() work as for Refine().
+int MIMolOpt::RefineRealSpace(int maxIterations, float blurRadius, bool useMap, float bumpScale)
+{
+    rsBumpScale = bumpScale;
+    int iters = RefineRealSpaceImpl(maxIterations, blurRadius, useMap);
+    rsBumpScale = 1.0F;
+    return iters;
+}
+
+int MIMolOpt::RefineRealSpaceImpl(int maxIterations, float blurRadius, bool useMap)
+{
+    if (!IsRefining())
+    {
+        return 0;
+    }
+    if (!CurrentMap || !CurrentMap->HasDensity())
+    {
+        Logger::log("Real-space refinement needs a map with density");
+        return 0;
+    }
+
+    std::vector<MIAtom*> atoms;
+    std::map<MIAtom*, int> index;
+    Residue *res = RefiRes;
+    int nres = 0;
+    while (Monomer::isValid(res) && nres < nRefiRes)
+    {
+        for (int i = 0; i < res->atomCount(); i++)
+        {
+            MIAtom *a = res->atom(i);
+            if (!(a->type() & AtomType::FREEZE))
+            {
+                index[a] = (int)atoms.size();
+                atoms.push_back(a);
+            }
+        }
+        nres++;
+        res = res->next();
+    }
+    if (atoms.empty())
+    {
+        return 0;
+    }
+    if (!rsRestraintsBuilt)
+    {
+        buildRealSpaceRestraints(index);
+    }
+    if (mapRms <= 0.0F)
+    {
+        // the map is scaled to rms 50; measure it rather than assume it
+        mapRms = CurrentMap->CalcRMS();
+        if (mapRms <= 0.0F)
+        {
+            mapRms = 50.0F;
+        }
+    }
+
+    if (!rsGradChecked && !dragAtom)
+    {
+        rsGradChecked = true;
+        checkRealSpaceGradient(index, atoms);
+    }
+
+    const size_t dim = 3*atoms.size();
+    typedef std::vector<double> Vec;
+    auto dot = [](const Vec &a, const Vec &b)
+               {
+                   double s = 0.0;
+                   for (size_t i = 0; i < a.size(); i++)
+                   {
+                       s += a[i]*b[i];
+                   }
+                   return s;
+               };
+    auto maxAbs = [](const Vec &a)
+                  {
+                      double m = 0.0;
+                      for (size_t i = 0; i < a.size(); i++)
+                      {
+                          m = std::max(m, fabs(a[i]));
+                      }
+                      return m;
+                  };
+    auto setPositions = [&](const Vec &p)
+                        {
+                            for (size_t i = 0; i < atoms.size(); i++)
+                            {
+                                atoms[i]->setPosition((float)p[3*i], (float)p[3*i + 1], (float)p[3*i + 2]);
+                            }
+                        };
+    double eg = 0.0, em = 0.0;
+    auto evaluate = [&](const Vec &p, Vec &gradient)
+                    {
+                        setPositions(p);
+                        std::fill(gradient.begin(), gradient.end(), 0.0);
+                        return realSpaceEnergy(index, &gradient, eg, em, blurRadius, useMap);
+                    };
+
+    Vec x(dim), g(dim), xn(dim), gn(dim), d(dim);
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        x[3*i] = atoms[i]->x();
+        x[3*i + 1] = atoms[i]->y();
+        x[3*i + 2] = atoms[i]->z();
+    }
+    double f = evaluate(x, g);
+    const double eg0 = eg, em0 = em, f0 = f;
+    rsStartEGeom = eg0;
+    rsEndEGeom = eg0;
+
+    const size_t memory = 8;
+    // largest per-atom move in one iteration (A); larger while dragging
+    const double maxStep = dragAtom ? 0.5 : 0.3;
+    std::deque<Vec> S, yHist;
+    std::deque<double> rhoInv;
+    int iter = 0;
+    const char *stopReason = "max_iters";
+    const Vec x0 = x;
+    for (; iter < maxIterations; iter++)
+    {
+        double gmax = maxAbs(g);
+        // stop on the rms gradient; weak torques (e.g. a ring turning about chi2) keep going
+        if (sqrt(dot(g, g)/(double)dim) < 1e-3 || gmax <= 0.0)
+        {
+            stopReason = "grad_rms";
+            break;
+        }
+        // L-BFGS two-loop recursion
+        d = g;
+        size_t k = S.size();
+        std::vector<double> alpha(k);
+        for (size_t i = k; i-- > 0;)
+        {
+            alpha[i] = dot(S[i], d)/rhoInv[i];
+            for (size_t j = 0; j < dim; j++)
+            {
+                d[j] -= alpha[i]*yHist[i][j];
+            }
+        }
+        // first step: largest atomic displacement is min(0.25 A, 25/gmax)
+        const double firstStep = std::min(0.25, 25.0/gmax);
+        double scale = firstStep/gmax;
+        if (k > 0)
+        {
+            scale = rhoInv[k-1]/dot(yHist[k-1], yHist[k-1]);
+        }
+        for (size_t j = 0; j < dim; j++)
+        {
+            d[j] *= scale;
+        }
+        for (size_t i = 0; i < k; i++)
+        {
+            double beta = dot(yHist[i], d)/rhoInv[i];
+            for (size_t j = 0; j < dim; j++)
+            {
+                d[j] += S[i][j]*(alpha[i] - beta);
+            }
+        }
+        for (size_t j = 0; j < dim; j++)
+        {
+            d[j] = -d[j];
+        }
+        double gd = dot(g, d);
+        if (gd >= 0.0) // not a descent direction: fall back to steepest descent
+        {
+            S.clear();
+            yHist.clear();
+            rhoInv.clear();
+            for (size_t j = 0; j < dim; j++)
+            {
+                d[j] = -g[j]*firstStep/gmax;
+            }
+            gd = dot(g, d);
+        }
+        double dmax = maxAbs(d);
+        if (dmax > maxStep)
+        {
+            for (size_t j = 0; j < dim; j++)
+            {
+                d[j] *= maxStep/dmax;
+            }
+            gd *= maxStep/dmax;
+        }
+
+        double t = 1.0;
+        double fn = f;
+        bool accepted = false;
+        // backtrack down to alpha = 1e-12 so a stiff start never aborts at iteration 0
+        for (int ls = 0; ls < 45 && t >= 1e-12; ls++)
+        {
+            for (size_t j = 0; j < dim; j++)
+            {
+                xn[j] = x[j] + t*d[j];
+            }
+            fn = evaluate(xn, gn);
+            if (fn <= f + 1e-4*t*gd)
+            {
+                accepted = true;
+                break;
+            }
+            t *= 0.5;
+        }
+        if (!accepted)
+        {
+            // line search failed: drop the L-BFGS history and take a damped
+            // steepest-descent step instead of leaving a high-energy state
+            S.clear();
+            yHist.clear();
+            rhoInv.clear();
+            const double step = 0.05;
+            double gnorm = maxAbs(g);
+            if (gnorm <= 0.0)
+            {
+                stopReason = "line_search_failed";
+                break;
+            }
+            for (size_t j = 0; j < dim; j++)
+            {
+                xn[j] = x[j] - step*g[j]/gnorm;
+            }
+            fn = evaluate(xn, gn);
+            if (fn >= f)
+            {
+                // even the damped step does not lower E: keep the old point
+                evaluate(x, g);
+                stopReason = "line_search_failed";
+                break;
+            }
+            x = xn;
+            g = gn;
+            f = fn;
+            continue;
+        }
+
+        Vec s(dim), y(dim);
+        for (size_t j = 0; j < dim; j++)
+        {
+            s[j] = xn[j] - x[j];
+            y[j] = gn[j] - g[j];
+        }
+        double sy = dot(s, y);
+        if (sy > 1e-10)
+        {
+            if (S.size() == memory)
+            {
+                S.pop_front();
+                yHist.pop_front();
+                rhoInv.pop_front();
+            }
+            S.push_back(s);
+            yHist.push_back(y);
+            rhoInv.push_back(sy);
+        }
+        double df = f - fn;
+        x = xn;
+        g = gn;
+        f = fn;
+        if (df < 1e-10*(1.0 + fabs(f)))
+        {
+            stopReason = "energy_tol";
+            break;
+        }
+    }
+    setPositions(x);
+    realSpaceEnergy(index, NULL, eg, em, blurRadius, useMap);
+    rsEndEGeom = eg;
+    if (!IsDragging())
+    {
+        double maxDx = 0.0;
+        for (size_t i = 0; i < atoms.size(); i++)
+        {
+            double ddx = x[3*i] - x0[3*i], ddy = x[3*i + 1] - x0[3*i + 1], ddz = x[3*i + 2] - x0[3*i + 2];
+            maxDx = std::max(maxDx, sqrt(ddx*ddx + ddy*ddy + ddz*ddz));
+        }
+        Logger::log("Real-space refine: %d iterations, E_geom %0.2f -> %0.2f, E_map %0.2f -> %0.2f, E_total %0.2f -> %0.2f, stop=%s grad_rms=%0.4g max_dx=%0.3f blur=%0.1f",
+                    iter, eg0, eg, em0, em, f0, eg + em, stopReason, sqrt(dot(g, g)/(double)dim), maxDx, blurRadius);
+    }
+    return iter;
+}
+
+int MIMolOpt::RegularizeGeometry()
+{
+    int total = 0;
+    // 1a untangle: soft steric walls so stretched/buckled groups can pass through
+    total += RefineRealSpace(200, 0.0F, false, 0.2F);
+    // 1b polish: everything at full weight; retry with fresh L-BFGS history if still strained
+    total += RefineRealSpace(250, 0.0F, false, 1.0F);
+    if (rsEndEGeom > 50.0)
+    {
+        total += RefineRealSpace(250, 0.0F, false, 1.0F);
+    }
+    return total;
+}
+
+int MIMolOpt::RefineRealSpaceStaged()
+{
+    // always heal geometry first (no density), then broad capture and sharp settle
+    int total = RegularizeGeometry();
+    total += RefineRealSpace(100, 1.2F, true); // broad capture
+    total += RefineRealSpace(200, 0.0F, true); // sharp settle
+    return total;
+}
+
+std::vector<MIAtom*> MIMolOpt::GetRefiningAtoms()
+{
+    std::vector<MIAtom*> result;
+    Residue *res = RefiRes;
+    for (int n = 0; Monomer::isValid(res) && n < nRefiRes; n++, res = res->next())
+    {
+        for (int i = 0; i < res->atomCount(); i++)
+        {
+            if (!(res->atom(i)->type() & AtomType::FREEZE))
+            {
+                result.push_back(res->atom(i));
+            }
+        }
+    }
+    return result;
 }
 
 int MIMolOpt::minimize_bonds(std::vector<Bond> &bonds, unsigned int nbonds)
@@ -2152,9 +3118,10 @@ void MIMolOpt::Do()
 
 bool MIMolOpt::Undo()
 {
-    if (SaveToken != 0)
+    // SaveToken is the post-refinement set; the pre-refinement set is SaveToken-1
+    if (SaveToken > 1)
     {
-        if (geomsaver.Restore(SaveToken))
+        if (geomsaver.Restore(SaveToken-1))
             SaveToken--;
         Logger::log("SaveToken is now %d", (int)SaveToken);
         return true;
@@ -2166,7 +3133,7 @@ bool MIMolOpt::Redo()
 {
     if (SaveToken && (int)(SaveToken+1) < geomsaver.NumberSets())
     {
-        if (geomsaver.Restore(SaveToken) && MIMoleculeBase::isValid(geomsaver.Model(SaveToken)) && geomsaver.Model(SaveToken)->Build())
+        if (geomsaver.Restore(SaveToken+1) && MIMoleculeBase::isValid(geomsaver.Model(SaveToken+1)) && geomsaver.Model(SaveToken+1)->Build())
             SaveToken++;
         Logger::log("SaveToken is now %d", (int)SaveToken);
         return true;
@@ -4506,6 +5473,9 @@ void MIMolOpt::internalSetRefiRes(chemlib::Residue *residue, int nResidues)
     bool wasRefining = IsRefining();
     RefiRes = residue;
     nRefiRes = nResidues;
+    rsRestraintsBuilt = false;
+    mapRms = 0.0F;
+    dragAtom = NULL;
     if (wasRefining != IsRefining())
     {
         isRefiningChanged(IsRefining());

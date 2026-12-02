@@ -2744,15 +2744,14 @@ bool EMapBase::FFTMap(int maptype, int gridlevel,
     {
         mapheader->maptype = maptype;
     }
-    float grid = 2.05F;
-    if (gridlevel == 1 || gridlevel < 0)
+    // grid samples per resolution limit (d_min/grid) for Coarse, Medium and Fine
+    // levels; shared by the file-open dialog and the FFT Phases dialog
+    static const float gridSampling[3] = { 2.05F, 2.9F, 5.0F };
+    if (gridlevel >= 0)
     {
-        grid = 2.9F;
+        mapGrid = std::min(gridlevel, 2);
     }
-    else if (gridlevel == 2)
-    {
-        grid = 4.5F;
-    }
+    float grid = gridSampling[(gridlevel < 0) ? 1 : std::min(gridlevel, 2)];
 
     if (mapheader->nx == 0 || gridlevel >= 0)
         mapheader->nx = MIMapFactor((int)(grid*mapheader->a/mapheader->resmin), FFT_PRIME, EVEN, 2);
@@ -2866,6 +2865,114 @@ float EMapBase::avgrho(float fx, float fy, float fz)
                          map_points[nx*(ny*z0 + y1) + x1],
                          map_points[nx*(ny*z1 + y1) + x1],
                          dx0, dy0, dz0));
+}
+
+float EMapBase::rhoGradient(const float cart[3], float grad[3])
+{
+    grad[0] = grad[1] = grad[2] = 0.0F;
+    if (!HasDensity())
+    {
+        return 0.0F;
+    }
+    const int n[3] = {mapheader->nx, mapheader->ny, mapheader->nz};
+    float f[3];
+    for (int i = 0; i < 3; i++)
+    {
+        f[i] = (mapheader->ctof[i][0]*cart[0] + mapheader->ctof[i][1]*cart[1] + mapheader->ctof[i][2]*cart[2])*(float)n[i];
+    }
+    int i0[3], i1[3];
+    float t[3];
+    for (int i = 0; i < 3; i++)
+    {
+        float fl = floorf(f[i]);
+        t[i] = f[i] - fl;
+        i0[i] = (((int)fl)%n[i] + n[i])%n[i];
+        i1[i] = (i0[i] + 1)%n[i];
+    }
+    // use the same "pseudo-spline" weights as avgrho()/pseudospline() so the density
+    // is identical and the gradient is its exact derivative (ds/dt = 4t or 4(1-t))
+    float ds[3];
+    for (int i = 0; i < 3; i++)
+    {
+        if (t[i] > 0.5F)
+        {
+            float u = 1.0F - t[i];
+            ds[i] = 4.0F*u;
+            t[i] = 1.0F - 2.0F*u*u;
+        }
+        else
+        {
+            ds[i] = 4.0F*t[i];
+            t[i] = 2.0F*t[i]*t[i];
+        }
+    }
+    float c[2][2][2]; // [x][y][z]
+    for (int a = 0; a < 2; a++)
+    {
+        for (int b = 0; b < 2; b++)
+        {
+            for (int d = 0; d < 2; d++)
+            {
+                int ix = a ? i1[0] : i0[0];
+                int iy = b ? i1[1] : i0[1];
+                int iz = d ? i1[2] : i0[2];
+                c[a][b][d] = map_points[n[0]*(n[1]*iz + iy) + ix];
+            }
+        }
+    }
+    float cx[2][2], cxy[2];
+    for (int b = 0; b < 2; b++)
+    {
+        for (int d = 0; d < 2; d++)
+        {
+            cx[b][d] = c[0][b][d]*(1.0F - t[0]) + c[1][b][d]*t[0];
+        }
+    }
+    for (int d = 0; d < 2; d++)
+    {
+        cxy[d] = cx[0][d]*(1.0F - t[1]) + cx[1][d]*t[1];
+    }
+    float rho = cxy[0]*(1.0F - t[2]) + cxy[1]*t[2];
+
+    // derivatives with respect to the grid coordinates
+    float dgrid[3] = {0.0F, 0.0F, 0.0F};
+    for (int b = 0; b < 2; b++)
+    {
+        for (int d = 0; d < 2; d++)
+        {
+            float wyz = (b ? t[1] : 1.0F - t[1])*(d ? t[2] : 1.0F - t[2]);
+            dgrid[0] += (c[1][b][d] - c[0][b][d])*wyz;
+        }
+    }
+    for (int a = 0; a < 2; a++)
+    {
+        for (int d = 0; d < 2; d++)
+        {
+            float wxz = (a ? t[0] : 1.0F - t[0])*(d ? t[2] : 1.0F - t[2]);
+            dgrid[1] += (c[a][1][d] - c[a][0][d])*wxz;
+        }
+    }
+    for (int a = 0; a < 2; a++)
+    {
+        for (int b = 0; b < 2; b++)
+        {
+            float wxy = (a ? t[0] : 1.0F - t[0])*(b ? t[1] : 1.0F - t[1]);
+            dgrid[2] += (c[a][b][1] - c[a][b][0])*wxy;
+        }
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        dgrid[i] *= ds[i];
+    }
+    // chain rule: grid = n*ctof*cart
+    for (int j = 0; j < 3; j++)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            grad[j] += dgrid[i]*(float)n[i]*mapheader->ctof[i][j];
+        }
+    }
+    return rho;
 }
 
 std::string EMapBase::MapID()

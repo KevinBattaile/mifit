@@ -1,4 +1,5 @@
 #include "ContourOptionsWidget.h"
+#include <cmath>
 #include "ui/uilib.h"
 #include "ui/MIColorPickerDlg.h"
 
@@ -57,7 +58,7 @@ void ContourOptionsWidget::setMapMin(float mapMin)
 {
     _mapMin = mapMin;
 
-    int imin = static_cast<int>(mapMin);
+    int imin = static_cast<int>(std::floor(mapMin));
 
     contourSpinBox_0->setMinimum(imin);
     contourSlider_0->setMinimum(imin);
@@ -85,7 +86,7 @@ void ContourOptionsWidget::setMapMax(float mapMax)
 {
     _mapMax = mapMax;
 
-    int imax = static_cast<int>(mapMax);
+    int imax = static_cast<int>(std::ceil(mapMax));
 
     contourSpinBox_0->setMaximum(imax);
     contourSlider_0->setMaximum(imax);
@@ -234,6 +235,10 @@ void ContourOptionsWidget::colorButtonPressed()
     QToolButton *control = (QToolButton*)sender();
 
     int ci = MIColorPickerDlg::getColor(this, colors[control], "Choose color");
+    if (ci < 0)
+    {
+        return;
+    }
     setColor(control, ci);
 }
 

@@ -71,6 +71,9 @@ public:
     // Drawing batches with VAO / VBO / EBO
     static void drawVertices(GLenum mode, const ModernVertex *vertices, int count,
                              bool useTexture = false, GLuint textureId = 0);
+    // GL_LINES pairs drawn with a width in pixels; core profile only guarantees
+    // 1 pixel lines, so wider lines are expanded into screen-facing quads.
+    static void drawLines(const ModernVertex *vertices, int count, float widthPixels);
     static void drawIndexed(GLenum mode, const ModernVertex *vertices, int vertexCount,
                             const unsigned int *indices, int indexCount,
                             bool useTexture = false, GLuint textureId = 0);

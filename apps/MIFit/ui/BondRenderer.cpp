@@ -32,7 +32,7 @@ void BondRenderer::addBond(const QVector3D &pos1, const QVector4D &color1, const
     }
 }
 
-void BondRenderer::draw() const
+void BondRenderer::draw(float lineWidth) const
 {
     if (vertices.isEmpty())
         return;
@@ -44,5 +44,5 @@ void BondRenderer::draw() const
         const QVector4D &c = colors[i];
         mv[i] = { p.x(), p.y(), p.z(), 0.0f, 0.0f, 1.0f, c.x(), c.y(), c.z(), c.w(), 0.0f, 0.0f };
     }
-    ModernShader::drawVertices(GL_LINES, mv.data(), static_cast<int>(mv.size()));
+    ModernShader::drawLines(mv.data(), static_cast<int>(mv.size()), lineWidth);
 }
