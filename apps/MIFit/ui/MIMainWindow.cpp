@@ -2063,6 +2063,67 @@ void MIMainWindow::createMenus()
 
     new CurrentMIGLWidgetAction("Ref&ine Range", "Real-space refine the last 2 picks and the intervening residues", refi_menu, SLOT(OnRefiRange()), SLOT(OnUpdateRefiRange(QAction*)));
 
+    new CurrentMIGLWidgetAction("&Real-Space Refine Residue(s)\tCtrl+Alt+R", "Minimize geometry energy minus map density for the last pick (or the range of the last 2 picks), keeping flanking residues fixed", refi_menu, SLOT(OnRefiRealSpace()), SLOT(OnUpdateRefiRealSpace(QAction*)));
+
+    new CurrentMIGLWidgetAction("Real-Space Refine &Zone (±1 Res)", "Real-space refine the picked residue(s) plus one residue on each side, so backbone atoms relax with bulky sidechains", refi_menu, SLOT(OnRefiRealSpaceZone()), SLOT(OnUpdateRefiRealSpaceZone(QAction*)));
+
+    new CurrentMIGLWidgetAction("Heal &Geometry", "Regularize the real-space refinement target to ideal geometry (no density) without ending the session", refi_menu, SLOT(OnRefiHeal()), SLOT(OnUpdateRefiHeal(QAction*)));
+
+    // Ctrl+Alt+R: the action's enabled state is only refreshed when the menu opens,
+    // so bind the key separately; OnRefiRealSpace checks its own preconditions.
+    QShortcut *realSpaceShortcut = new QShortcut(QKeySequence(tr("Ctrl+Alt+R")), this);
+    connect(realSpaceShortcut, &QShortcut::activated, this, [this]()
+            {
+                if (currentMIGLWidget())
+                {
+                    currentMIGLWidget()->OnRefiRealSpace();
+                }
+            });
+
+    QMenu *realSpaceMapMenu = refi_menu->addMenu(tr("Real-Space Refine &Map"));
+    realSpaceMapMenu->setStatusTip(tr("Choose the map used for real-space refinement"));
+    connect(realSpaceMapMenu, &QMenu::aboutToShow, this, [this, realSpaceMapMenu]()
+            {
+                realSpaceMapMenu->clear();
+                MIGLWidget *widget = currentMIGLWidget();
+                if (!widget)
+                {
+                    return;
+                }
+                Displaylist *displaylist = widget->GetDisplaylist();
+                QActionGroup *group = new QActionGroup(realSpaceMapMenu);
+                EMap *target = widget->realSpaceTargetMap();
+                QStringList labels;
+                for (int i = 0; i < displaylist->MapCount(); i++)
+                {
+                    EMap *map = displaylist->GetMap(i);
+                    labels << QString("%1 [%2]").arg(map->MapID().c_str())
+                        .arg(map->isPredictedAsDifferenceMap() ? "Fo-Fc" : "2Fo-Fc");
+                }
+                for (int i = 0; i < displaylist->MapCount(); i++)
+                {
+                    EMap *map = displaylist->GetMap(i);
+                    QString label = labels[i];
+                    if (labels.count(label) > 1)
+                    {
+                        label += QString(" (map %1)").arg(i);
+                    }
+                    QAction *action = realSpaceMapMenu->addAction(QString("%1: %2").arg(i).arg(label));
+                    action->setCheckable(true);
+                    action->setActionGroup(group);
+                    action->setChecked(map == target);
+                    action->setEnabled(map->HasDensity());
+                    connect(action, &QAction::triggered, this, [widget, map]()
+                            {
+                                widget->setRealSpaceMap(map);
+                            });
+                }
+                if (displaylist->MapCount() == 0)
+                {
+                    realSpaceMapMenu->addAction(tr("(no maps loaded)"))->setEnabled(false);
+                }
+            });
+
     new CurrentMIGLWidgetAction("Refi&ne Molecule", "Real-space refine the entire molecule in all 6 dimensions", refi_menu, SLOT(OnRefiMolecule()), SLOT(OnUpdateRefiMolecule(QAction*)));
 
     refi_menu->addSeparator();
@@ -2494,8 +2555,8 @@ void MIMainWindow::updateRenderMenu()
     {
         ViewPointSettings *viewpointSettings = currentMIGLWidget()->viewpointSettings;
         int thickness = viewpointSettings->GetLineThickness();
-        if (thickness > 0 && renderLineThicknessMenu_->actions().size() <= thickness)
-        renderLineThicknessMenu_->actions().at(thickness-1)->setChecked(true);
+        if (thickness > 0 && renderLineThicknessMenu_->actions().size() >= thickness)
+            renderLineThicknessMenu_->actions().at(thickness-1)->setChecked(true);
         lineThicknessEnabled = viewpointSettings->GetBallandStick() == ViewPointSettings::BALLANDSTICK
                   || viewpointSettings->GetBallandStick() == ViewPointSettings::STICKS;
     }

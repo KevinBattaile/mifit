@@ -155,6 +155,16 @@ private:
 
     QPoint mouse, mousestart;
 
+    // interactive drag-to-refine during a real-space refinement session
+    bool realSpaceActive = false;
+    EMap *realSpaceMap = NULL;
+    bool realSpaceDragging = false;
+    chemlib::MIAtom *realSpaceDragAtom = NULL;
+    float realSpaceDragStart[3] = {0.0F, 0.0F, 0.0F};
+    float realSpaceDragScale = 1.0F; // perspective scale of the atom's depth relative to the focal plane
+    bool startRealSpaceDrag(QPoint pos);
+    void moveRealSpaceDrag(QPoint pos);
+    void finishRealSpaceDrag();
     QMenu *popup_menu;
     QAction *fitResidueAction;
     QAction *rotateAction;
@@ -166,6 +176,9 @@ private:
     QAction *deleteResidueAction;
     QAction *deleteAtomAction;
     QAction *refineRegionAction;
+    QAction *refineRealSpaceAction;
+    QAction *refineRealSpaceZoneAction;
+    QAction *healGeometryAction;
     QAction *acceptRefineAction;
     QAction *cancelRefineAction;
     QAction *saveAction;
@@ -229,6 +242,14 @@ private:
 
 public:
     virtual ~MIGLWidget();
+
+    // Map used by real-space refinement: the explicitly chosen one if it is still
+    // loaded, otherwise the first non-difference map (2Fo-Fc) with density.
+    EMap *realSpaceTargetMap();
+    void setRealSpaceMap(EMap *map)
+    {
+        realSpaceMap = map;
+    }
 
     void SetFilename(const std::string &fname)
     {
@@ -1124,6 +1145,17 @@ public slots:
      * Callback for Refi/Refine Range.
      */
     void OnRefiRange();
+    /**
+     * Callback for Refi/Real-Space Refine Residue(s).  Minimizes geometry energy minus map density
+     * for the top picked residue (or the range between the top two picks), then accepts the result.
+     */
+    void OnRefiRealSpace();
+    void OnUpdateRefiRealSpace(QAction *action);
+    void OnRefiRealSpaceZone();
+    void OnUpdateRefiRealSpaceZone(QAction *action);
+    void OnRefiHeal();
+    void OnUpdateRefiHeal(QAction *action);
+    void realSpaceRefineSelection(bool expandByOne);
     /**
      * Callback for Refi/Refine Region.  A region is the residue plus the one before and after.
      */
