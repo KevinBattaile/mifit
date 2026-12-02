@@ -40,6 +40,9 @@
 #include <QAbstractAnimation>
 #include <QDialog>
 #include <QDir>
+#include <QFileInfo>
+#include <QCoreApplication>
+#include <chemlib/GemmiModelIO.h>
 #include <QString>
 #include <QMenuBar>
 #include <QResizeEvent>
@@ -5568,6 +5571,277 @@ void MIGLWidget::mapLoadfromphsfile(const std::string &file)
     }
 }
 
+
+bool MIGLWidget::visHasModel(Molecule *mol)
+{
+    if (!mol)
+    {
+        return false;
+    }
+    Displaylist::ModelList &list = GetDisplaylist()->getMolecules();
+    return std::find(list.begin(), list.end(), mol) != list.end();
+}
+
+bool MIGLWidget::loadMtzMapsAuto(const std::string &fileIn)
+{
+    std::string file = fileIn;
+    if (chemlib::IsCifReflectionFile(fileIn))
+    {
+        // mmCIF reflections (e.g. BUSTER_refln.cif): convert pdbx_FWT/PHWT and pdbx_DELFWT/DELPHWT
+        // to FWT/PHWT and DELFWT/PHDELWT columns, then use the regular MTZ path.
+        // The converted file is kept because the map keeps its source path for later reuse.
+        QString tmp = QDir(QDir::tempPath()).filePath(
+            QString("mifit_%1_%2.mtz").arg(QFileInfo(QString::fromStdString(fileIn)).completeBaseName()).arg(QCoreApplication::applicationPid()));
+        std::string err;
+        if (!chemlib::ConvertCifReflectionsToMtz(fileIn, tmp.toStdString(), err))
+        {
+            Logger::log("Could not convert mmCIF reflections %s: %s", fileIn.c_str(), err.c_str());
+            return false;
+        }
+        file = tmp.toStdString();
+        Logger::log("Converted mmCIF reflections %s", fileIn.c_str());
+    }
+    std::vector<std::string> labels;
+    std::vector<char> types;
+    if (!EMapBase::IsCCP4MTZFile(file.c_str()) || !EMapBase::GetMTZColumnInfo(file, labels, types))
+    {
+        mapLoadfromphsfile(file); // not an MTZ (or unreadable): fall back to the dialog
+        return false;
+    }
+    auto has = [&](const char *l)
+               {
+                   return std::find(labels.begin(), labels.end(), std::string(l)) != labels.end();
+               };
+    // precomputed (amplitude, phase) pairs written by refinement programs
+    static const char *const pairs2fofc[][2] = {{"FWT", "PHWT"}, {"2FOFCWT", "PH2FOFCWT"}, {"2FOFCWT_fill", "PH2FOFCWT_fill"},
+                                                {"2FOFCWT", "2PHFOFCWT"}, {"2FOFWT", "2PHFOFCWT"}};
+    static const char *const pairsFofc[][2] = {{"DELFWT", "PHDELWT"}, {"DELFWT", "PHDELFWT"}, {"FOFCWT", "PHFOFCWT"}};
+    bool any = false;
+    for (int kind = 0; kind < 2; kind++)
+    {
+        const char *fo = NULL, *phi = NULL;
+        if (kind == 0)
+        {
+            for (size_t i = 0; i < sizeof(pairs2fofc)/sizeof(pairs2fofc[0]) && !fo; i++)
+            {
+                if (has(pairs2fofc[i][0]) && has(pairs2fofc[i][1]))
+                {
+                    fo = pairs2fofc[i][0];
+                    phi = pairs2fofc[i][1];
+                }
+            }
+        }
+        else
+        {
+            for (size_t i = 0; i < sizeof(pairsFofc)/sizeof(pairsFofc[0]) && !fo; i++)
+            {
+                if (has(pairsFofc[i][0]) && has(pairsFofc[i][1]))
+                {
+                    fo = pairsFofc[i][0];
+                    phi = pairsFofc[i][1];
+                }
+            }
+        }
+        if (!fo)
+        {
+            continue;
+        }
+        EMap *map = CreateMap(GetDisplaylist(), file, "Direct FFT", fo, "", "", phi, 1, -1.0F, -1.0F, true);
+        if (map)
+        {
+            // distinct, unambiguous names: "<file> [2Fo-Fc]" (FWT) and "<file> [Fo-Fc]" (DELFWT)
+            const bool isDiff = (kind == 1);
+            const std::string baseName = QFileInfo(QString::fromStdString(fileIn)).fileName().toStdString();
+            map->mapName = baseName + (isDiff ? " [Fo-Fc]" : " [2Fo-Fc]");
+            map->pathName = fileIn;
+            map->setDifferenceMap(isDiff);
+            if (isDiff)
+            {
+                GetMapSettingsForStyle(DIFFERENCE_MAP_SETTINGS, *map->GetSettings());
+            }
+            else
+            {
+                GetMapSettingsForStyle(REGULAR_MAP_SETTINGS, *map->GetSettings());
+            }
+            GetDisplaylist()->AddMap(map);
+            doMapContour(map);
+            any = true;
+            Logger::log("Loaded map %s (%s/%s) from %s", map->mapName.c_str(), fo, phi, fileIn.c_str());
+        }
+    }
+    if (!any)
+    {
+        Logger::log("No precomputed 2Fo-Fc / Fo-Fc columns found in %s; opening the phase file dialog", file.c_str());
+        mapLoadfromphsfile(file);
+    }
+    return any;
+}
+
+Molecule *MIGLWidget::loadModelForVis(const std::string &file)
+{
+    Displaylist *dl = GetDisplaylist();
+    Molecule *previous = dl->GetCurrentModel();
+    Molecule *before = dl->LastItem();
+    if (!LoadPDBFile(file.c_str()))
+    {
+        return NULL;
+    }
+    Molecule *mol = dl->LastItem();
+    if (mol == before)
+    {
+        return NULL;
+    }
+    if (previous && previous != mol)
+    {
+        dl->SetCurrent(previous);
+    }
+    return mol;
+}
+
+void MIGLWidget::visCenterOnAtoms(const std::vector<MIAtom*> &atoms)
+{
+    if (atoms.empty())
+    {
+        return;
+    }
+    Vector3<float> c(0.0F, 0.0F, 0.0F);
+    for (size_t i = 0; i < atoms.size(); i++)
+    {
+        c.x += atoms[i]->x();
+        c.y += atoms[i]->y();
+        c.z += atoms[i]->z();
+    }
+    const float n = (float)atoms.size();
+    c.x /= n;
+    c.y /= n;
+    c.z /= n;
+    viewpoint->Do();
+    ViewPointAnimation *animation = new ViewPointAnimation(viewpoint, this);
+    animation->setCenterEnd(c);
+    connect(animation, SIGNAL(finished()), this, SLOT(CheckCenter()));
+    animation->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+bool MIGLWidget::visSelectItem(Molecule *mol, const std::string &chain, int resseq,
+                               const std::string &resname, const std::vector<std::string> &atomNames)
+{
+    if (!visHasModel(mol))
+    {
+        return false;
+    }
+    Residue *found = NULL;
+    for (Residue *r = mol->residuesBegin(); Monomer::isValid(r); r = r->next())
+    {
+        if (atoi(r->name().c_str()) != resseq)
+        {
+            continue;
+        }
+        if (!chain.empty() && r->chain_id_str() != chain && std::string(1, r->getChainId()) != chain)
+        {
+            continue;
+        }
+        if (!resname.empty() && strcasecmp(r->type().c_str(), resname.c_str()) != 0)
+        {
+            if (found == NULL)
+            {
+                found = r; // remember a number match even if the name differs
+            }
+            continue;
+        }
+        found = r;
+        break;
+    }
+    if (!found)
+    {
+        return false;
+    }
+    std::vector<MIAtom*> selected;
+    std::vector<MIAtom*> centerOn;
+    for (size_t i = 0; i < atomNames.size(); i++)
+    {
+        const MIAtom *a = found->atomByName(atomNames[i]);
+        if (a)
+        {
+            selected.push_back(const_cast<MIAtom*>(a));
+        }
+    }
+    centerOn = selected;
+    if (selected.empty())
+    {
+        // residue-level item: use CA, else the residue's geometric centroid
+        const MIAtom *ca = found->atomByName("CA");
+        if (ca)
+        {
+            selected.push_back(const_cast<MIAtom*>(ca));
+            centerOn = selected;
+        }
+        else
+        {
+            selected.push_back(atom_default(found));
+            for (int i = 0; i < found->atomCount(); i++)
+            {
+                centerOn.push_back(found->atom(i));
+            }
+        }
+    }
+    GetDisplaylist()->SetCurrent(mol);
+    ClearAtomStack();
+    for (size_t i = 0; i < selected.size(); i++)
+    {
+        AtomStack->Push(selected[i], found, mol);
+    }
+    visCenterOnAtoms(centerOn);
+    ReDraw();
+    return true;
+}
+
+void MIGLWidget::visSetModelVisible(Molecule *mol, bool visible)
+{
+    if (!visHasModel(mol))
+    {
+        return;
+    }
+    if (visible)
+    {
+        mol->Show();
+    }
+    else
+    {
+        mol->Hide();
+    }
+    ReDraw();
+}
+
+bool MIGLWidget::visMergeResidues(Molecule *from, Molecule *into)
+{
+    if (!visHasModel(from) || !visHasModel(into) || from == into)
+    {
+        return false;
+    }
+    int merged = 0;
+    for (Residue *r = from->residuesBegin(); Monomer::isValid(r); r = r->next())
+    {
+        if (IsWater(r) || r->atomCount() < 1)
+        {
+            continue;
+        }
+        if (into->InsertRes(NULL, r, 3, r->chain_id()))
+        {
+            merged++;
+        }
+    }
+    if (merged == 0)
+    {
+        return false;
+    }
+    into->SetCoordsChanged(true);
+    GetDisplaylist()->SetCurrent(into);
+    Modify(true);
+    UpdateCurrent();
+    ReDraw();
+    Logger::log("Merged %d ligand residue(s) into %s", merged, into->pathname.c_str());
+    return true;
+}
 
 void MIGLWidget::OnMapLoadfromfile()
 {

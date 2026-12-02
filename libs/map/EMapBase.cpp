@@ -1126,7 +1126,10 @@ bool EMapBase::GetPossibleMapTypes(const std::string &pathname,
 float EMapBase::CalcRMS()
 {
     float sum = 0.0F, rms = 0.0F;
-    predictedAsDifferenceMap = false;
+    if (!diffMapForced)
+    {
+        predictedAsDifferenceMap = false;
+    }
     if (map_points.size() == 0)
     {
         return 0.0;
@@ -1153,7 +1156,7 @@ float EMapBase::CalcRMS()
         }
     }
     double mapPointRatio = (map_points.size() - negativePoints) / (double)negativePoints;
-    if (mapPointRatio > 0.85 )
+    if (mapPointRatio > 0.85 && !diffMapForced)
     {
         predictedAsDifferenceMap = true;
     }

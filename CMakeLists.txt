@@ -603,6 +603,8 @@ add_library(ui STATIC
     apps/MIFit/ui/MoleculeXmlHandler.cpp
     apps/MIFit/ui/MoleculeXmlHandler.h
     apps/MIFit/ui/PhaseFileLoadDialog.cpp
+    apps/MIFit/ui/VisBrowser.cpp
+    apps/MIFit/ui/VisBrowser.h
     apps/MIFit/ui/PhaseFileLoadDialog.h
     apps/MIFit/ui/PhaseFileLoadDialog.ui
     apps/MIFit/ui/PreferencesDialog.cpp
@@ -762,3 +764,10 @@ exec \"\${SELF_DIR}/MIFit.bin\" \"$@\"
   )
   install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/mifit" DESTINATION bin)
 endif()
+
+# Launchers for BUSTER / rhofit output (install next to mifit)
+include(GNUInstallDirs)
+install(PROGRAMS
+    scripts/visualise-geometry-mifit
+    scripts/visualise-rhofit-mifit
+    DESTINATION ${CMAKE_INSTALL_BINDIR})

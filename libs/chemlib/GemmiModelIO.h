@@ -42,6 +42,13 @@ bool IsCifCoordinateFile(const std::string &path);
 bool IsCifReflectionFile(const std::string &path);
 
 /**
+ * Converts the first reflection data block of an mmCIF reflection file (e.g. BUSTER_refln.cif,
+ * with _refln.pdbx_FWT / pdbx_PHWT / pdbx_DELFWT / pdbx_DELPHWT) into an MTZ file with
+ * FWT/PHWT and DELFWT/PHDELWT columns using gemmi. On failure returns false and sets error.
+ */
+bool ConvertCifReflectionsToMtz(const std::string &cifPath, const std::string &mtzPath, std::string &error);
+
+/**
  * Returns true if the path has a coordinate mmCIF or gzipped coordinate extension
  * (.cif, .mmcif, .cif.gz, .mmcif.gz, .pdb.gz, .ent.gz) that should be loaded via Gemmi.
  */
