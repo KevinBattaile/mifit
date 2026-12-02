@@ -49,6 +49,7 @@
 #include "script/LocalSocketScript.h"
 #include "ViewPointSettings.h"
 #include "StepRefineDialog.h"
+#include "PhenixXmlRpcServer.h"
 
 #ifdef _WIN32
 #include <images/mifit_icon_32x32.xpm>
@@ -1338,9 +1339,58 @@ void MIMainWindow::AfterInit()
 
     args.pop_front();
     std::string manifestPath;
+    int xmlrpcPort = 0;
+    std::vector<std::string> autoMtz;
+    bool haveCenter = false;
+    float centerXyz[3] = {0.0F, 0.0F, 0.0F};
     for (int i = 0; i < args.size(); i++)
     {
         const QString &str = args.at(i);
+        QString portText;
+        if ((str == "--xmlrpc-port" || str == "--port") && i + 1 < args.size())
+        {
+            portText = args.at(++i);
+        }
+        else if (str.startsWith("--xmlrpc-port="))
+        {
+            portText = str.mid(QString("--xmlrpc-port=").size());
+        }
+        else if (str.startsWith("--port="))
+        {
+            portText = str.mid(QString("--port=").size());
+        }
+        if (!portText.isEmpty())
+        {
+            bool ok = false;
+            int port = portText.toInt(&ok);
+            if (ok && port > 0 && port < 65536)
+            {
+                xmlrpcPort = port;
+            }
+            else
+            {
+                Logger::log("Ignoring invalid XML-RPC port '%s'", portText.toStdString().c_str());
+            }
+            continue;
+        }
+        if (str == "--auto-mtz" && i + 1 < args.size())
+        {
+            autoMtz.push_back(args.at(++i).toStdString());
+            continue;
+        }
+        if (str == "--center" && i + 1 < args.size())
+        {
+            const QStringList xyz = args.at(++i).split(',');
+            bool okx = false, oky = false, okz = false;
+            if (xyz.size() == 3)
+            {
+                centerXyz[0] = xyz[0].toFloat(&okx);
+                centerXyz[1] = xyz[1].toFloat(&oky);
+                centerXyz[2] = xyz[2].toFloat(&okz);
+            }
+            haveCenter = okx && oky && okz;
+            continue;
+        }
         if (str == "--vis-manifest" && i + 1 < args.size())
         {
             manifestPath = args.at(++i).toStdString();
@@ -1354,11 +1404,44 @@ void MIMainWindow::AfterInit()
             arglist.push_back(str.toStdString());
         }
     }
+    if (xmlrpcPort > 0)
+    {
+        startPhenixXmlRpcServer((quint16)xmlrpcPort);
+    }
     OpenFiles(arglist);
+    for (size_t i = 0; i < autoMtz.size(); i++)
+    {
+        if (MIGLWidget *view = ensureMIGLWidget())
+        {
+            view->loadMtzMapsAuto(QFileInfo(QString::fromStdString(autoMtz[i])).absoluteFilePath().toStdString());
+        }
+    }
+    if (haveCenter && currentMIGLWidget())
+    {
+        currentMIGLWidget()->phenixCenterOn(centerXyz[0], centerXyz[1], centerXyz[2]);
+    }
     if (!manifestPath.empty())
     {
         openVisManifest(manifestPath);
     }
+}
+
+MIGLWidget *MIMainWindow::ensureMIGLWidget()
+{
+    if (!currentMIGLWidget())
+    {
+        newWindow();
+    }
+    return currentMIGLWidget();
+}
+
+bool MIMainWindow::startPhenixXmlRpcServer(quint16 port)
+{
+    if (!phenixServer)
+    {
+        phenixServer = new PhenixXmlRpcServer(this);
+    }
+    return phenixServer->start(port);
 }
 
 bool MIMainWindow::openVisManifest(const std::string &path)

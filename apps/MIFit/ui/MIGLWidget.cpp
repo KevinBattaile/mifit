@@ -5701,6 +5701,228 @@ Molecule *MIGLWidget::loadModelForVis(const std::string &file)
     return mol;
 }
 
+namespace
+{
+// Parses a coordinate file into a free-standing Molecule (not added to the Displaylist).
+Molecule *loadDetachedMolecule(const std::string &path)
+{
+    std::vector<Bond> connects;
+    if (chemlib::IsGemmiCoordinateFile(path))
+    {
+        Residue *reslist = chemlib::LoadGemmiStructure(path, &connects, NULL);
+        if (!reslist)
+        {
+            return NULL;
+        }
+        Bond *edges = connects.empty() ? NULL : &connects[0];
+        return new Molecule(reslist, path, NULL, edges, connects.size(), MoleculeType::mmCIF);
+    }
+    std::unique_ptr<io> ioObj(io::defaultIo());
+    if (!ioObj->open(path.c_str(), "r"))
+    {
+        return NULL;
+    }
+    Residue *reslist = LoadPDB(ioObj->fp(), &connects);
+    if (!reslist)
+    {
+        ioObj->close();
+        return NULL;
+    }
+    Bond *edges = connects.empty() ? NULL : &connects[0];
+    Molecule *mol = new Molecule(reslist, path, ioObj->fp(), edges, connects.size(), MoleculeType::PDB);
+    ioObj->close();
+    return mol;
+}
+
+std::string atomKey(const Residue *r, const MIAtom *a)
+{
+    return r->chain_id_str() + "|" + r->name() + "|" + r->type() + "|" + a->name();
+}
+}
+
+Molecule *MIGLWidget::phenixModelByIndex(int imol)
+{
+    Displaylist::ModelList &list = GetDisplaylist()->getMolecules();
+    int i = 0;
+    for (Displaylist::ModelList::iterator it = list.begin(); it != list.end(); ++it, ++i)
+    {
+        if (i == imol)
+        {
+            return *it;
+        }
+    }
+    return NULL;
+}
+
+int MIGLWidget::phenixModelIndex(Molecule *mol)
+{
+    Displaylist::ModelList &list = GetDisplaylist()->getMolecules();
+    int i = 0;
+    for (Displaylist::ModelList::iterator it = list.begin(); it != list.end(); ++it, ++i)
+    {
+        if (*it == mol)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int MIGLWidget::phenixFindModelByPath(const std::string &path)
+{
+    const QString want = QFileInfo(QString::fromStdString(path)).absoluteFilePath();
+    Displaylist::ModelList &list = GetDisplaylist()->getMolecules();
+    int i = 0;
+    for (Displaylist::ModelList::iterator it = list.begin(); it != list.end(); ++it, ++i)
+    {
+        if (QFileInfo(QString::fromStdString((*it)->pathname)).absoluteFilePath() == want)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool MIGLWidget::phenixReplaceCoordinates(int imol, const std::string &path)
+{
+    Molecule *mol = phenixModelByIndex(imol);
+    if (!mol || MIFitGeomRefiner()->IsRefining())
+    {
+        return false;
+    }
+    Molecule *fresh = loadDetachedMolecule(path);
+    if (!fresh)
+    {
+        return false;
+    }
+    std::map<std::string, Vector3<float> > coords;
+    for (ResidueListIterator r = fresh->residuesBegin(); r != fresh->residuesEnd(); ++r)
+    {
+        for (int i = 0; i < r->atomCount(); i++)
+        {
+            coords[atomKey(&*r, r->atom(i))] = r->atom(i)->position();
+        }
+    }
+    delete fresh;
+
+    int matched = 0, unmatched = 0;
+    for (ResidueListIterator r = mol->residuesBegin(); r != mol->residuesEnd(); ++r)
+    {
+        for (int i = 0; i < r->atomCount(); i++)
+        {
+            std::map<std::string, Vector3<float> >::const_iterator it = coords.find(atomKey(&*r, r->atom(i)));
+            if (it == coords.end())
+            {
+                unmatched++;
+                continue;
+            }
+            r->atom(i)->setPosition(it->second.x, it->second.y, it->second.z);
+            matched++;
+        }
+    }
+    if (matched == 0)
+    {
+        return false;
+    }
+    if (unmatched > 0)
+    {
+        Logger::log("Updated %s in place: %d atoms moved, %d atoms not found in the new file", path.c_str(), matched, unmatched);
+    }
+    int nlinks = mol->getnlinks();
+    mol->Build();
+    if (nlinks > 0)
+    {
+        mol->BuildLinks();
+    }
+    mol->SetCoordsChanged(true);
+    Modify(true);
+    ReDrawAll();
+    doRefresh();
+    return true;
+}
+
+int MIGLWidget::phenixLoadCoordinates(const std::string &path)
+{
+    int existing = phenixFindModelByPath(path);
+    if (existing >= 0)
+    {
+        return phenixReplaceCoordinates(existing, path) ? existing : -1;
+    }
+    Displaylist *dl = GetDisplaylist();
+    Molecule *before = dl->LastItem();
+    if (!LoadPDBFile(path.c_str()))
+    {
+        return -1;
+    }
+    Molecule *mol = dl->LastItem();
+    if (mol == before)
+    {
+        return -1;
+    }
+    ReDrawAll();
+    doRefresh();
+    return phenixModelIndex(mol);
+}
+
+bool MIGLWidget::phenixLoadMapColumns(const std::string &file, const std::string &fo, const std::string &phi,
+                                      const std::string &weight, bool isDiff)
+{
+    if (!EMapBase::IsCCP4MTZFile(file.c_str()))
+    {
+        return false;
+    }
+    EMap *map = CreateMap(GetDisplaylist(), file, "Direct FFT", fo, "", weight, phi, 1, -1.0F, -1.0F, true);
+    if (!map)
+    {
+        return false;
+    }
+    map->mapName = QFileInfo(QString::fromStdString(file)).fileName().toStdString() + (isDiff ? " [Fo-Fc]" : " [2Fo-Fc]");
+    map->pathName = file;
+    map->setDifferenceMap(isDiff);
+    GetMapSettingsForStyle(isDiff ? DIFFERENCE_MAP_SETTINGS : REGULAR_MAP_SETTINGS, *map->GetSettings());
+    GetDisplaylist()->AddMap(map);
+    doMapContour(map);
+    Logger::log("Loaded map %s (%s/%s) from %s", map->mapName.c_str(), fo.c_str(), phi.c_str(), file.c_str());
+    return true;
+}
+
+void MIGLWidget::phenixRemoveMapsFromFile(const std::string &file)
+{
+    if (MIFitGeomRefiner()->IsRefining())
+    {
+        return;
+    }
+    Displaylist *dl = GetDisplaylist();
+    std::vector<EMap*> stale;
+    for (int i = 0; i < dl->MapCount(); i++)
+    {
+        if (file.empty() || dl->GetMap(i)->pathName == file)
+        {
+            stale.push_back(dl->GetMap(i));
+        }
+    }
+    for (size_t i = 0; i < stale.size(); i++)
+    {
+        dl->DeleteMap(stale[i]);
+    }
+}
+
+void MIGLWidget::phenixCenterOn(float x, float y, float z)
+{
+    viewpoint->Do();
+    ViewPointAnimation *animation = new ViewPointAnimation(viewpoint, this);
+    animation->setCenterEnd(Vector3<float>(x, y, z));
+    connect(animation, SIGNAL(finished()), this, SLOT(CheckCenter()));
+    animation->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void MIGLWidget::phenixSetZoom(double scale)
+{
+    viewpoint->setScale(scale);
+    ReDraw();
+    doRefresh();
+}
+
 void MIGLWidget::visCenterOnAtoms(const std::vector<MIAtom*> &atoms)
 {
     if (atoms.empty())
