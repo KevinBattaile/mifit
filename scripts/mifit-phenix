@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""mifit-phenix: Coot-compatible launcher so Phenix can drive MIFit.
+
+Phenix starts its configured "Coot" executable with Coot-style arguments, e.g.
+
+    mifit-phenix --no-state-script --no-guano --no-splash-screen --port 40000 \
+                 --script startup.py model.pdb map.mtz
+
+This wrapper translates them for MIFit and execs the `mifit` launcher installed
+next to it:
+
+  * --port N                   -> --xmlrpc-port N  (embedded XML-RPC server)
+  * CCTBX_COOT_PORT (env)      -> --xmlrpc-port N when --port is not given.  Phenix 2.2
+                                  (wxGUI2/External.py + libtbx/xmlrpc_utils.py) picks a
+                                  random port in 40001-40839 / 46000-46998, exports it as
+                                  CCTBX_COOT_PORT, runs
+                                  `phenix.start_coot --no-state-script --script .../wxGUI2/Coot.py`
+                                  and then only acts as an XML-RPC *client* of that port
+                                  (is_alive() polling, then the coot_phenix_interface methods).
+                                  There is no reverse registration or stdout handshake.
+  * Coot-only flags            -> dropped (--no-state-script, --no-guano,
+                                  --no-splash-screen, --python, --no-graphics)
+  * --script startup.py        -> startup.py is *inspected* (never executed) for
+                                  read_coordinates(), auto_read_make_and_draw_maps(),
+                                  make_and_draw_map() and set_rotation_centre()
+                                  calls; their files / coordinates are passed to mifit.
+                                  Phenix's own wxGUI2/Coot.py extension is skipped: its
+                                  methods are implemented natively by MIFit's server.
+  * positional .mtz files      -> --auto-mtz FILE (2Fo-Fc / Fo-Fc maps)
+  * other positional files     -> passed through unchanged
+
+Standard library only.
+"""
+import os
+import re
+import shutil
+import sys
+
+IGNORED_FLAGS = {
+    "--no-state-script",
+    "--no-guano",
+    "--no-splash-screen",
+    "--python",
+    "--no-graphics",
+}
+# Coot flags that take a value we can map onto a file argument
+COORD_FLAGS = {"--pdb", "--coords", "--coordinates"}
+MAP_FLAGS = {"--auto", "--dataset"}
+# Coot flags that take a value we simply discard
+VALUE_FLAGS = {"--script-args", "--code", "--hostname"}
+
+STR = r"""(?:"([^"]*)"|'([^']*)')"""
+NUM = r"(-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)"
+SPACE = r"\s*"
+READ_COORD_RE = re.compile(
+    r"\b(?:read_coordinates|read_pdb|handle_read_draw_molecule(?:_with_recentre)?)\s*\(" + SPACE + STR)
+AUTO_MAP_RE = re.compile(r"\bauto_read_make_and_draw_maps\s*\(" + SPACE + STR)
+MAKE_MAP_RE = re.compile(r"\bmake_and_draw_map\s*\(" + SPACE + STR)
+CENTRE_RE = re.compile(
+    r"\bset_rotation_cent(?:re|er)\s*\(" + SPACE + NUM + SPACE + "," + SPACE + NUM + SPACE + "," + SPACE + NUM)
+
+
+def first_group(match):
+    return match.group(1) if match.group(1) is not None else match.group(2)
+
+
+def resolve(path, script_dir):
+    """Phenix writes absolute paths; for relative ones try cwd, then the script's directory."""
+    if os.path.isabs(path) or os.path.exists(path):
+        return path
+    candidate = os.path.join(script_dir, path)
+    return candidate if os.path.exists(candidate) else path
+
+
+def inspect_script(script):
+    """Returns (coordinate files, mtz files, centre or None) found in a Coot startup script."""
+    coords, mtzs, centre = [], [], None
+    try:
+        with open(script, "r", errors="replace") as handle:
+            text = handle.read()
+    except OSError as err:
+        sys.stderr.write("mifit-phenix: cannot read script %s: %s\n" % (script, err))
+        return coords, mtzs, centre
+    script_dir = os.path.dirname(os.path.abspath(script))
+    for match in READ_COORD_RE.finditer(text):
+        coords.append(resolve(first_group(match), script_dir))
+    for regex in (AUTO_MAP_RE, MAKE_MAP_RE):
+        for match in regex.finditer(text):
+            mtzs.append(resolve(first_group(match), script_dir))
+    for match in CENTRE_RE.finditer(text):
+        centre = tuple(match.groups())  # the last call wins
+    return coords, mtzs, centre
+
+
+def find_mifit():
+    here = os.path.dirname(os.path.realpath(__file__))
+    candidate = os.path.join(here, "mifit")
+    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
+    return shutil.which("mifit") or candidate
+
+
+def add_unique(items, value):
+    if value not in items:
+        items.append(value)
+
+
+def translate(argv):
+    port = None
+    scripts = []
+    positional = []
+    mtzs = []
+    centre = None
+
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        value = None
+        if arg.startswith("--") and "=" in arg:
+            arg, value = arg.split("=", 1)
+        has_next = i + 1 < len(argv)
+
+        if arg in ("--port", "--xmlrpc-port"):
+            if value is None and has_next:
+                i += 1
+                value = argv[i]
+            port = value
+        elif arg == "--script":
+            if value is None and has_next:
+                i += 1
+                value = argv[i]
+            if value:
+                scripts.append(value)
+        elif arg in IGNORED_FLAGS:
+            pass
+        elif arg in COORD_FLAGS or arg in MAP_FLAGS or arg in VALUE_FLAGS:
+            if value is None and has_next:
+                i += 1
+                value = argv[i]
+            if value and arg in COORD_FLAGS:
+                add_unique(positional, value)
+            elif value and arg in MAP_FLAGS:
+                add_unique(mtzs, value)
+        elif arg.startswith("-") and len(arg) > 1:
+            sys.stderr.write("mifit-phenix: ignoring unsupported option %s\n" % argv[i])
+        elif arg.lower().endswith((".mtz",)):
+            add_unique(mtzs, arg)
+        else:
+            add_unique(positional, arg)
+        i += 1
+
+    for script in scripts:
+        if os.path.basename(script) == "Coot.py":
+            continue
+        coords, script_mtzs, script_centre = inspect_script(script)
+        for path in coords:
+            add_unique(positional, path)
+        for path in script_mtzs:
+            add_unique(mtzs, path)
+        if script_centre:
+            centre = script_centre
+
+    if port is None:
+        env_port = os.environ.get("CCTBX_COOT_PORT", "").strip()
+        if env_port.isdigit():
+            port = env_port
+
+    out = []
+    if port is not None:
+        out += ["--xmlrpc-port", str(port)]
+    for path in mtzs:
+        out += ["--auto-mtz", path]
+    if centre:
+        out += ["--center", ",".join(centre)]
+    out += positional
+    return out
+
+
+def main():
+    mifit = find_mifit()
+    args = translate(sys.argv[1:])
+    try:
+        os.execv(mifit, [mifit] + args)
+    except OSError as err:
+        sys.stderr.write("mifit-phenix: cannot execute %s: %s\n" % (mifit, err))
+        return 127
+
+
+if __name__ == "__main__":
+    sys.exit(main())

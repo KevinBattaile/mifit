@@ -831,6 +831,23 @@ public:
     bool loadMtzMapsAuto(const std::string &file);
     // Load a coordinate file as a new model and return it (NULL on failure).
     Molecule *loadModelForVis(const std::string &file);
+
+    // Phenix/Coot XML-RPC support (PhenixXmlRpcServer).  imol is the 0-based
+    // position of a model in the Displaylist.
+    Molecule *phenixModelByIndex(int imol);
+    int phenixModelIndex(Molecule *mol);
+    int phenixFindModelByPath(const std::string &path);
+    // Loads path as a new model, or reloads it in place (camera untouched) if already open.
+    // Returns imol, or -1 on failure.
+    int phenixLoadCoordinates(const std::string &path);
+    // Overwrites atom positions of model imol with those in path, matched by chain/residue/atom name.
+    bool phenixReplaceCoordinates(int imol, const std::string &path);
+    bool phenixLoadMapColumns(const std::string &file, const std::string &fo, const std::string &phi,
+                              const std::string &weight, bool isDiff);
+    // Removes maps loaded from file (all maps if file is empty).
+    void phenixRemoveMapsFromFile(const std::string &file);
+    void phenixCenterOn(float x, float y, float z);
+    void phenixSetZoom(double scale);
     // Smoothly centre the view on the atoms.
     void visCenterOnAtoms(const std::vector<chemlib::MIAtom*> &atoms);
     // Find chain/resseq in mol, put the named atoms (or the residue's default atom)

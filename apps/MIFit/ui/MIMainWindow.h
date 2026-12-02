@@ -21,6 +21,7 @@ class RamaPlotMgr;
 class DependantActions;
 class LocalSocketScript;
 class StepRefineProgressBar;
+class PhenixXmlRpcServer;
 
 namespace chemlib
 {
@@ -85,6 +86,10 @@ public slots:
 
 public:
     MIGLWidget *currentMIGLWidget();
+    // Current view, creating one if none is open.
+    MIGLWidget *ensureMIGLWidget();
+    // Starts the Phenix/Coot-compatible XML-RPC server on 127.0.0.1:port.
+    bool startPhenixXmlRpcServer(quint16 port);
     QMdiArea *getMdiArea();
     void setActiveMIGLWidget(MIGLWidget *w);
 
@@ -259,6 +264,7 @@ private:
     QAction *refineResidueAction;
     QAction *stepRefineAction;
     StepRefineProgressBar *stepRefineProgress = NULL;
+    PhenixXmlRpcServer *phenixServer = NULL;
     QAction *acceptRefineAction;
 
     QLabel *middleFooter;

@@ -607,6 +607,8 @@ add_library(ui STATIC
     apps/MIFit/ui/VisBrowser.h
     apps/MIFit/ui/PhaseFileLoadDialog.h
     apps/MIFit/ui/PhaseFileLoadDialog.ui
+    apps/MIFit/ui/PhenixXmlRpcServer.cpp
+    apps/MIFit/ui/PhenixXmlRpcServer.h
     apps/MIFit/ui/PreferencesDialog.cpp
     apps/MIFit/ui/PreferencesDialog.h
     apps/MIFit/ui/PreferencesDialog.ui
@@ -772,4 +774,5 @@ include(GNUInstallDirs)
 install(PROGRAMS
     scripts/visualise-geometry-mifit
     scripts/visualise-rhofit-mifit
+    scripts/mifit-phenix
     DESTINATION ${CMAKE_INSTALL_BINDIR})
