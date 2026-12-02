@@ -2745,8 +2745,9 @@ bool EMapBase::FFTMap(int maptype, int gridlevel,
         mapheader->maptype = maptype;
     }
     // grid samples per resolution limit (d_min/grid) for Coarse, Medium and Fine
-    // levels; shared by the file-open dialog and the FFT Phases dialog
-    static const float gridSampling[3] = { 2.05F, 2.9F, 5.0F };
+    // levels (shifted up one tier: Coarse = old Medium, Medium = old Fine, Fine = d_min/5.5);
+    // shared by the file-open dialog and the FFT Phases dialog
+    static const float gridSampling[3] = { 2.9F, 5.0F, 6.0F };
     if (gridlevel >= 0)
     {
         mapGrid = std::min(gridlevel, 2);

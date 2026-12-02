@@ -455,6 +455,16 @@ void GLRenderer::DrawMaps(std::vector<EMap*> &maps)
         return;
     }
 
+    // smooth (antialiased) contour lines; previous GL state is restored afterwards
+    const GLboolean wasSmooth = glIsEnabled(GL_LINE_SMOOTH);
+    const GLboolean wasBlend = glIsEnabled(GL_BLEND);
+    GLint hint = GL_DONT_CARE;
+    glGetIntegerv(GL_LINE_SMOOTH_HINT, &hint);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_LINE_SMOOTH);
+    glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
+
     for (unsigned int i = 0; i < maps.size(); i++)
     {
         EMap *emap = (EMap*) maps[i];
@@ -463,6 +473,16 @@ void GLRenderer::DrawMaps(std::vector<EMap*> &maps)
             drawLines(emap->edges, (int) emap->GetMapLinewidth(), true);
 
         }
+    }
+
+    glHint(GL_LINE_SMOOTH_HINT, (GLenum)hint);
+    if (!wasSmooth)
+    {
+        glDisable(GL_LINE_SMOOTH);
+    }
+    if (!wasBlend)
+    {
+        glDisable(GL_BLEND);
     }
 }
 
