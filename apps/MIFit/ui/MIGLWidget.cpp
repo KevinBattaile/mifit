@@ -103,6 +103,7 @@
 #include "EMap.h"
 #include "GLOverviewCanvas.h"
 #include "GLRenderer.h"
+#include "MolProbityProbeRunner.h"
 #include "MIMainWindow.h"
 #include "MapSettings.h"
 #include "MoleculeXmlHandler.h"
@@ -393,6 +394,7 @@ MIGLWidget::MIGLWidget(QWidget *parent)
     Models = new Displaylist;
 
     viewpoint = new ViewPoint;
+    viewpoint->setCenterChangedCallback([this]() { requestMolProbityUpdate(); });
     viewpointSettings = new ViewPointSettings;
     readViewPointSettings(viewpoint, viewpointSettings);
 
@@ -590,7 +592,9 @@ MIGLWidget::~MIGLWidget()
 
     ViewController::instance()->viewDeactivated(this);
 
-    delete Models;
+    MolProbityProbeRunner::instance()->stopAll();
+    MolProbityProbeRunner::instance()->clear();
+
 
     delete frustum;
     delete camera;
@@ -725,6 +729,42 @@ void MIGLWidget::moleculeToBeDeleted(MIMoleculeBase *model)
     MIMainWindow::instance()->clearNavigator();
 }
 
+void MIGLWidget::requestMolProbityUpdate()
+{
+    MolProbityProbeRunner *runner = MolProbityProbeRunner::instance();
+    if (!runner->liveEnabled() || !Models || !viewpoint)
+    {
+        return;
+    }
+    Molecule *model = Models->GetCurrentModel();
+    if (!model)
+    {
+        return;
+    }
+    // neighborhood center: the active refinement zone, else the rotation center
+    float c[3] = { viewpoint->center()[0], viewpoint->center()[1], viewpoint->center()[2] };
+    GeomRefiner *refiner = MIFitGeomRefiner();
+    if (refiner && refiner->IsRefining())
+    {
+        std::vector<MIAtom*> atoms = refiner->GetRefiningAtoms();
+        if (!atoms.empty())
+        {
+            double sum[3] = { 0.0, 0.0, 0.0 };
+            for (size_t i = 0; i < atoms.size(); i++)
+            {
+                sum[0] += atoms[i]->x();
+                sum[1] += atoms[i]->y();
+                sum[2] += atoms[i]->z();
+            }
+            for (int k = 0; k < 3; k++)
+            {
+                c[k] = (float)(sum[k] / atoms.size());
+            }
+        }
+    }
+    runner->triggerUpdate(model, c[0], c[1], c[2]);
+}
+
 void MIGLWidget::doRefresh()
 {
     update();
@@ -741,6 +781,7 @@ void MIGLWidget::doRefresh()
 
 void MIGLWidget::modelChanged(MIMoleculeBase*)
 {
+    requestMolProbityUpdate();
     doRefresh();
 }
 
@@ -803,6 +844,7 @@ void MIGLWidget::surfaceChanged(Molecule*)
 
 void MIGLWidget::atomChanged(MIMoleculeBase*, MIAtomList&)
 {
+    requestMolProbityUpdate();
     doRefresh();
 }
 
@@ -880,6 +922,8 @@ void MIGLWidget::initializeGL()
 {
     // Initialize OpenGL function pointers for this context
     initializeOpenGLFunctions();
+    connect(MolProbityProbeRunner::instance(), &MolProbityProbeRunner::contactsChanged,
+            this, QOverload<>::of(&QWidget::update), Qt::UniqueConnection);
     
     PaletteColor c = Application::instance()->GetBackgroundColor();
     glClearColor(c.red / 255.0f, c.green / 255.0f, c.blue / 255.0f, 1.0f);
@@ -905,7 +949,6 @@ void MIGLWidget::paintGL()
 
     ModernShader::loadIdentityModelView();
     draw(nullptr);
-
     // QOpenGLWidget has no renderText(); draw the picked-residue list with a QPainter pass
     if (AtomStack && AtomStack->isVisible() && !AtomStack->empty())
     {
@@ -7320,6 +7363,7 @@ float MIGLWidget::densityForCurrentAtoms()
 
 void MIGLWidget::UpdateCurrent()
 {
+    requestMolProbityUpdate();
 
     Displaylist *displaylist = GetDisplaylist();
 
@@ -11764,6 +11808,7 @@ void MIGLWidget::moveRealSpaceDrag(QPoint pos)
                            realSpaceDragStart[1] + delta.y,
                            realSpaceDragStart[2] + delta.z);
     refiner->RefineRealSpace(60);
+    requestMolProbityUpdate();
     ReDraw();
 }
 
@@ -13223,6 +13268,10 @@ bool MIGLWidget::LoadMap(const char *buf, const char *pathname, const std::strin
 void MIGLWidget::Modify(bool modify)
 {
     _modified = modify;
+    if (modify)
+    {
+        requestMolProbityUpdate();
+    }
     setWindowModified(_modified);
     Displaylist *displaylist = GetDisplaylist();
     if (displaylist != NULL)

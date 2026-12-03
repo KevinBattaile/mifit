@@ -49,6 +49,7 @@
 #include "script/LocalSocketScript.h"
 #include "ViewPointSettings.h"
 #include "StepRefineDialog.h"
+#include "MolProbityProbeRunner.h"
 #include "PhenixXmlRpcServer.h"
 
 #ifdef _WIN32
@@ -415,6 +416,54 @@ void MIMainWindow::OnHelp()
 {
     QUrl url("http://code.google.com/p/mifit");
     QDesktopServices::openUrl(url);
+}
+
+void MIMainWindow::OnLiveMolProbe(bool on)
+{
+    MolProbityProbeRunner *runner = MolProbityProbeRunner::instance();
+    if (on && !runner->toolsAvailable())
+    {
+        QMessageBox::warning(this, tr("MolProbity"), tr("Could not find reduce and probe on $PATH."));
+        liveMolProbeAction->blockSignals(true);
+        liveMolProbeAction->setChecked(false);
+        liveMolProbeAction->blockSignals(false);
+        return;
+    }
+    runner->setLiveEnabled(on);
+    if (on)
+    {
+        MIGLWidget *widget = currentMIGLWidget();
+        if (widget)
+        {
+            widget->requestMolProbityUpdate();
+        }
+    }
+}
+
+void MIMainWindow::OnMolProbeClashesOnly(bool on)
+{
+    MolProbityProbeRunner::instance()->setClashesOnly(on);
+}
+
+void MIMainWindow::OnScanFullModelClashes()
+{
+    MolProbityProbeRunner *runner = MolProbityProbeRunner::instance();
+    MIGLWidget *widget = currentMIGLWidget();
+    Molecule *model = widget ? widget->GetDisplaylist()->GetCurrentModel() : NULL;
+    if (!model)
+    {
+        QMessageBox::information(this, tr("MolProbity"), tr("Load a model first."));
+        return;
+    }
+    if (!runner->toolsAvailable())
+    {
+        QMessageBox::warning(this, tr("MolProbity"), tr("Could not find reduce and probe on $PATH."));
+        return;
+    }
+    connect(runner, &MolProbityProbeRunner::statusMessage, this,
+            [this](const QString &m) { statusBar()->showMessage(m, 8000); }, Qt::UniqueConnection);
+    statusBar()->showMessage(tr("MolProbity: scanning full-model clashes..."));
+    runner->runFullModel(model);
 }
 
 void MIMainWindow::OnStepRefine()
@@ -2288,6 +2337,19 @@ void MIMainWindow::createMenus()
     stepRefineAction->setStatusTip(tr("Real-space refine residues one at a time with pause/abort controls"));
 
     new CurrentMIGLWidgetAction("Heal &Geometry", "Regularize the real-space refinement target to ideal geometry (no density) without ending the session", refi_menu, SLOT(OnRefiHeal()), SLOT(OnUpdateRefiHeal(QAction*)));
+
+    refi_menu->addSeparator();
+    liveMolProbeAction = refi_menu->addAction(tr("Live MolProbity Contacts"));
+    liveMolProbeAction->setCheckable(true);
+    liveMolProbeAction->setStatusTip(tr("Show all-atom contact dots and clash spikes (reduce + probe) for the 10 A neighborhood, updated as atoms move"));
+    connect(liveMolProbeAction, SIGNAL(toggled(bool)), this, SLOT(OnLiveMolProbe(bool)));
+    molProbeClashesOnlyAction = refi_menu->addAction(tr("MolProbity Clashes Only"));
+    molProbeClashesOnlyAction->setCheckable(true);
+    molProbeClashesOnlyAction->setStatusTip(tr("Hide hydrogen-bond and vdW contact dots; show only small/bad overlap clash spikes"));
+    connect(molProbeClashesOnlyAction, SIGNAL(toggled(bool)), this, SLOT(OnMolProbeClashesOnly(bool)));
+    scanClashesAction = refi_menu->addAction(tr("Scan Full-Model Clashes"), this, SLOT(OnScanFullModelClashes()));
+    scanClashesAction->setStatusTip(tr("Run reduce + probe on the whole model and show all clash spikes"));
+    refi_menu->addSeparator();
 
     // Ctrl+Alt+R: the action's enabled state is only refreshed when the menu opens,
     // so bind the key separately; OnRefiRealSpace checks its own preconditions.

@@ -3,6 +3,7 @@
 
 class ViewPoint;
 
+#include <functional>
 #include <math/mathlib.h>
 #include <math/Matrix4.h>
 #include <math/Quaternion.h>
@@ -38,6 +39,11 @@ public:
 
     const mi::math::Vector3<float> &center() const;
     void setCenter(const mi::math::Vector3<float> &pos);
+    // invoked after every setCenter()/moveBy()
+    void setCenterChangedCallback(std::function<void()> cb)
+    {
+        centerChanged_ = std::move(cb);
+    }
 
     void moveBy(const mi::math::Vector3<float> &delta);
 
@@ -64,6 +70,7 @@ public:
     bool UnDoable() const;
 
 private:
+    std::function<void()> centerChanged_;
     mi::math::Vector3<float> center_;
     mi::math::Quaternion<float> view;
 
