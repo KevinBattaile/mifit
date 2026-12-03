@@ -79,11 +79,15 @@ const mi::math::Vector3<float> &ViewPoint::center() const
 void ViewPoint::setCenter(const mi::math::Vector3<float> &pos)
 {
     center_ = pos;
+    if (centerChanged_)
+        centerChanged_();
 }
 
 void ViewPoint::moveBy(const mi::math::Vector3<float> &delta)
 {
     center_ += delta;
+    if (centerChanged_)
+        centerChanged_();
 }
 
 

@@ -17,6 +17,7 @@
 #include "CMolwViewScene.h"
 #include "Application.h"
 #include "GLRenderer.h"
+#include "MolProbityProbeRunner.h"
 #include "core/ViewPoint.h"
 #include "surf.h"
 #include "ViewPointSettings.h"
@@ -222,6 +223,8 @@ void CMolwViewScene::render()
         }
     }
 
+
+    MolProbityProbeRunner::instance()->draw(models->GetCurrentModel());
 
     MIDrawSurfaces();
     renderer->DrawAnnotations(models->getMolecules());

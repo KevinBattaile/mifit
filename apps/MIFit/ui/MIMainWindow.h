@@ -170,6 +170,9 @@ private slots:
     void OnManageCrystals();
     void OnPreferences();
     void OnStepRefine();
+    void OnLiveMolProbe(bool on);
+    void OnMolProbeClashesOnly(bool on);
+    void OnScanFullModelClashes();
 
     void fileOpen();
     void newWindow();
@@ -263,6 +266,9 @@ private:
 
     QAction *refineResidueAction;
     QAction *stepRefineAction;
+    QAction *liveMolProbeAction;
+    QAction *molProbeClashesOnlyAction;
+    QAction *scanClashesAction;
     StepRefineProgressBar *stepRefineProgress = NULL;
     PhenixXmlRpcServer *phenixServer = NULL;
     QAction *acceptRefineAction;

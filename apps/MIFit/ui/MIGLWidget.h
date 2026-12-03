@@ -745,6 +745,7 @@ public slots:
     void symmetryToBeCleared(chemlib::MIMoleculeBase *mol);
 
     void doRefresh();
+    void requestMolProbityUpdate();
     void CheckCenter();
 
 public:
