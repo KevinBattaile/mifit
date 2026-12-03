@@ -14,6 +14,7 @@
 #include <GL/gl.h>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <cstring>
@@ -516,9 +517,37 @@ void MolProbityProbeRunner::draw(const void *currentModel) const
 
     const bool prevLight = ModernShader::isLightingEnabled();
     ModernShader::setLightingEnabled(false);
-    glPointSize(4.0f);
-    glLineWidth(2.5f);
-    ModernShader::drawVertices(GL_POINTS, dots.data(), static_cast<int>(dots.size()));
+
+    // Contact dots are drawn as small screen-aligned crosses through drawLines (triangle quads),
+    // so no glPointSize/glLineWidth state is needed and Core Profile limits never apply.
+    bool invertible = false;
+    const QMatrix4x4 invMV = ModernShader::modelViewMatrix().inverted(&invertible);
+    if (invertible)
+    {
+        const float eps = 0.01f;
+        const QVector4D rx = invMV * QVector4D(1, 0, 0, 0);
+        const QVector4D ry = invMV * QVector4D(0, 1, 0, 0);
+        const QVector3D ax = QVector3D(rx.x(), rx.y(), rx.z()).normalized() * eps;
+        const QVector3D ay = QVector3D(ry.x(), ry.y(), ry.z()).normalized() * eps;
+        std::vector<ModernVertex> dotLines;
+        dotLines.reserve(dots.size() * 4);
+        for (const ModernVertex &d : dots)
+        {
+            ModernVertex v = d;
+            for (const QVector3D &a : { ax, ay })
+            {
+                v.px = d.px - a.x(); v.py = d.py - a.y(); v.pz = d.pz - a.z();
+                dotLines.push_back(v);
+                v.px = d.px + a.x(); v.py = d.py + a.y(); v.pz = d.pz + a.z();
+                dotLines.push_back(v);
+            }
+        }
+        ModernShader::drawLines(dotLines.data(), static_cast<int>(dotLines.size()), 3.0f);
+    }
+    else
+    {
+        ModernShader::drawVertices(GL_POINTS, dots.data(), static_cast<int>(dots.size()));
+    }
     if (!thin.empty())
         ModernShader::drawLines(thin.data(), static_cast<int>(thin.size()), 2.5f);
     if (!bold.empty())

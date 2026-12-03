@@ -223,8 +223,9 @@ void CMolwViewScene::render()
         }
     }
 
-
+    logOpenGLErrors(__FILE__, __LINE__); // drains errors from earlier stages
     MolProbityProbeRunner::instance()->draw(models->GetCurrentModel());
+    logOpenGLErrors(__FILE__, __LINE__); // must report nothing for MolProbity
 
     MIDrawSurfaces();
     renderer->DrawAnnotations(models->getMolecules());
