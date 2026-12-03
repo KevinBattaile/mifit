@@ -12,6 +12,42 @@ MIFit has the following features:
 
 ## News
 
+### December 2026
+
+Release v2026.12 adds live MolProbity validation, real-space refinement, and Phenix integration.
+
+**Phenix XML-RPC integration (`mifit-phenix`)**
+  * MIFit runs an XML-RPC viewer server that Phenix can drive, and the `mifit-phenix` launcher starts it.
+  * In Phenix, set `Preferences -> Graphics -> Full path to Coot` to `<prefix>/bin/mifit-phenix`.
+    Refined coordinates and maps then load automatically in MIFit, and the view recenters on
+    validation outliers.
+
+**Live MolProbity contact and clash overlays**
+  * `Live MolProbity Contacts` shows all-atom contact dots and clash spikes around the current view.
+  * `MolProbity Clashes Only` hides everything except clashes.
+  * `Scan Full-Model Clashes` scans the whole model for clashes.
+  * Requires `reduce` and `probe` on your `$PATH`.
+  * Clash spikes and contact dots are drawn without `glLineWidth`/`glPointSize`, fixing OpenGL
+    error 1281 (`GL_INVALID_VALUE`) on Core Profile contexts.
+
+**Real-space refinement and validation**
+  * Step-Refine is configurable, with a viewport follow delay and a fast batch mode.
+  * Coot-style interactive real-space refinement and geometry regularization use pseudospline map gradients.
+  * The Ramachandran plot uses Top8000 contours (General, Gly, Trans-Pro, Cis-Pro, Pre-Pro, Ile/Val)
+    with bilinear grid interpolation, peptide bond checks, and Glycine picking.
+  * A bundled CCP4 monomer library and Top8000 rotamer dictionaries are included, with automatic
+    matching of the hydrogen level.
+
+**Map, MTZ and viewport improvements**
+  * BUSTER/Rhofit visualization through the `visualise-geometry-mifit` launcher and an
+    outlier browser for BUSTER and MolProbity results.
+  * MTZ column labels from PHENIX, BUSTER and REFMAC are recognized automatically.
+  * Map grid sampling tiers are now {2.9, 5.0, 6.0} and contour lines are antialiased.
+  * Qt 6 text rendering is restored in the plot windows.
+  * File dialogs honor the current working directory and sidebar, and the Navigator reset and
+    ribbon color are fixed.
+  * The `mifit` launcher resolves symlinks.
+
 ### November 2026
 
 Modernized release (v2026.11): ported MIFit to Qt 6 and CMake/Ninja, added gemmi-back mmCIF support,
