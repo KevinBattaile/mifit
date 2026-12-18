@@ -404,6 +404,18 @@ target_include_directories(umtz PUBLIC ${MIFIT_INCLUDE_DIRS} libs/umtz)
 # -------------------------------------------------------------
 
 # core
+# Version header is regenerated on every build; it is only rewritten (and
+# Version.cpp recompiled) when the resolved version string changes.
+set(MIFIT_VERSION_OVERRIDE "" CACHE STRING "Override the MIFit version string (default: derived from git)")
+add_custom_target(mifit_version ALL
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+        -DOUTPUT_FILE=${CMAKE_BINARY_DIR}/generated/MIFitVersion.h
+        -DMIFIT_VERSION_OVERRIDE=${MIFIT_VERSION_OVERRIDE}
+        -P ${CMAKE_SOURCE_DIR}/cmake/UpdateVersion.cmake
+    BYPRODUCTS ${CMAKE_BINARY_DIR}/generated/MIFitVersion.h
+    COMMENT "Generating MIFitVersion.h"
+    VERBATIM)
 add_library(core STATIC
     apps/MIFit/core/ATOMLABEL.cpp
     apps/MIFit/core/ATOMLABEL.h
@@ -463,6 +475,8 @@ add_library(core STATIC
     apps/MIFit/core/xmlarchive.h
 )
 target_include_directories(core PUBLIC ${MIFIT_INCLUDE_DIRS} apps/MIFit/core)
+target_include_directories(core PRIVATE ${CMAKE_BINARY_DIR}/generated)
+add_dependencies(core mifit_version)
 target_link_libraries(core PUBLIC
     chemlib conflib jacgrid ligand map mimath miopengl miutil molopt umtz
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Core5Compat
