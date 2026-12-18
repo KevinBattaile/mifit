@@ -39,7 +39,7 @@ void Tools::OnCustom()
 
     static int customJobNumber = 1;
 
-    QString jobName(QString("Custom job %1").arg(customJobNumber++));
+    QString jobName(QString("Custom job %1").arg(customJobNumber));
 
     QSettings settings;
     settings.beginGroup("CustomJob");
@@ -83,8 +83,10 @@ void Tools::OnCustom()
 
     if (dlg->exec() != QDialog::Accepted)
     {
+        // Canceled/closed: no job entry, process, or log
         return;
     }
+    ++customJobNumber;
 
     jobName = dlg->jobName();
     program = dlg->program();

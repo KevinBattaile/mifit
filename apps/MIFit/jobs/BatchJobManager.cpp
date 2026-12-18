@@ -318,6 +318,8 @@ void BatchJobManager::handleCustomJobAction()
     CustomJob customJob = action->data().value<CustomJob>();
     BatchJob *job = CreateJob();
     job->setJobName(customJob.jobName);
+    if (customJob.jobName == "Report")
+        job->setAutoOpenResults(false);
     if (customJob.executable == "python")
     {
         QString python = pythonExe();

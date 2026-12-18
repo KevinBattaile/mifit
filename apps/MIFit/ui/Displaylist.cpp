@@ -289,6 +289,7 @@ static void AddAnnotations(Molecule *model)
         if (atom != NULL)
         {
             Annotation *annotation = new Annotation(text.c_str(), atom->x(), atom->y(), atom->z());
+            annotation->m_type = Annotation::Geom_error;
             annotation->setHidden(hidden);
             model->addAnnotation(annotation);
         }
