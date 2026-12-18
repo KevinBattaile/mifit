@@ -6653,6 +6653,8 @@ EMap *MIGLWidget::realSpaceTargetMap()
     return fallback;
 }
 
+static bool isWaterResidue(const Residue *r);
+
 void MIGLWidget::OnRefiRealSpace()
 {
     realSpaceRefineSelection(false);
@@ -6684,16 +6686,21 @@ void MIGLWidget::realSpaceRefineSelection(bool expandByOne)
         return;
     }
     res2 = res1;
-    AtomStack->Peek(a2, res2, node2);
-    if (a2 && node2 == node)
+    const bool singleWater = isWaterResidue(res1);
+    if (!singleWater)
     {
-        AtomStack->Pop(a2, res2, node2);
+        AtomStack->Peek(a2, res2, node2);
+        if (a2 && node2 == node)
+        {
+            AtomStack->Pop(a2, res2, node2);
+        }
+        else
+        {
+            res2 = res1;
+        }
     }
-    else
-    {
-        res2 = res1;
-    }
-    if (expandByOne)
+    // A clicked water is refined alone: never expand into a range of waters
+    if (expandByOne && !singleWater)
     {
         // extend one residue N- and C-terminally within the same chain
         for (Residue *r = node->residuesBegin(); r != NULL; r = r->next())
@@ -8854,30 +8861,65 @@ void MIGLWidget::OnAddWater()
     static float dmax = 7.0F;
     static int maxadd = 100;
     static int level = 50;
-    static float xmin = 0.0, xmax = 1.0F;
-    static float ymin = 0.0, ymax = 1.0F;
-    static float zmin = 0.0, zmax = 1.0F;
-    static int oldspgpno = (-1);
 
-    if (oldspgpno != emap->GetMapHeader()->spgpno)
+    // Default to the difference map when loaded, otherwise the active map
+    Displaylist *displaylist = Models;
+    QStringList mapChoices;
+    std::vector<EMap*> mapList;
+    int mapChoice = -1;
+    for (int i = 0; i < displaylist->MapCount(); i++)
     {
-        emap->GetMapHeader()->AsuBounds(xmin, xmax, ymin, ymax, zmin, zmax);
-        oldspgpno = emap->GetMapHeader()->spgpno;
+        EMap *m = displaylist->GetMap(i);
+        if (!m || !m->HasDensity())
+        {
+            continue;
+        }
+        mapList.push_back(m);
+        const QString kind = m->isDiffMap() ? "Fo-Fc" : "2Fo-Fc";
+        QString label;
+        if (!m->fColumnName.empty())
+        {
+            QString base = QFileInfo(QString::fromStdString(m->mapName)).fileName();
+            if (!base.contains('['))
+            {
+                base += QString(" [%1]").arg(kind);
+            }
+            label = QString("%1 (%2)").arg(base, QString::fromStdString(m->fColumnName));
+        }
+        else
+        {
+            label = QString("%1 [%2]").arg(m->MapID().c_str()).arg(kind);
+        }
+        mapChoices += QString("%1: %2").arg(i + 1).arg(label);
+        if (m->isPredictedAsDifferenceMap() && mapChoice < 0)
+        {
+            mapChoice = static_cast<int>(mapList.size()) - 1;
+        }
+    }
+    if (mapList.empty())
+    {
+        Logger::log("Sorry there is no map with density to sprinkle into - action canceled");
+        return;
+    }
+    if (mapChoice < 0)
+    {
+        mapChoice = 0;
+        for (size_t i = 0; i < mapList.size(); i++)
+        {
+            if (mapList[i] == emap)
+            {
+                mapChoice = static_cast<int>(i);
+            }
+        }
     }
 
     GenericDataDialog dlg(this);
     dlg.setWindowTitle("Add Waters to Map");
+    dlg.addComboField("Target Map:", mapChoices, mapChoice);
     dlg.addDoubleField("Minimum Distance:", dmin);
     dlg.addDoubleField("Maximum Distance From Protein:", dmax);
     dlg.addIntField("Minimum map level (1 sigma = 50):", level);
     dlg.addIntField("Maximum Number of Waters to Add:", maxadd);
-    dlg.addDoubleField("ASU Xmin:", xmin);
-    dlg.addDoubleField("ASU Xmax:", xmax);
-    dlg.addDoubleField("ASU Ymin:", ymin);
-    dlg.addDoubleField("ASU Ymax:", ymax);
-    dlg.addDoubleField("ASU Zmin:", zmin);
-    dlg.addDoubleField("ASU Zmax:", zmax);
-
 
     if (dlg.exec() == QDialog::Accepted)
     {
@@ -8886,16 +8928,16 @@ void MIGLWidget::OnAddWater()
         {
             Logger::message("Warning: Unable to save model - will not be able to Undo");
         }
-        dmin = dlg.value(0).toDouble();
-        dmax = dlg.value(1).toDouble();
-        level = dlg.value(2).toInt();
-        maxadd = dlg.value(3).toInt();
-        xmin = dlg.value(4).toDouble();
-        xmax = dlg.value(5).toDouble();
-        ymin = dlg.value(6).toDouble();
-        ymax = dlg.value(7).toDouble();
-        zmin = dlg.value(8).toDouble();
-        zmax = dlg.value(9).toDouble();
+        int sel = dlg.value(0).toInt();
+        if (sel < 0 || sel >= static_cast<int>(mapList.size()))
+        {
+            return;
+        }
+        EMap *targetMap = mapList[sel];
+        dmin = dlg.value(1).toDouble();
+        dmax = dlg.value(2).toDouble();
+        level = dlg.value(3).toInt();
+        maxadd = dlg.value(4).toInt();
 
         Residue *last;
         Residue *first = model->residuesBegin();
@@ -8904,7 +8946,10 @@ void MIGLWidget::OnAddWater()
             Logger::message("Waters can't be added to an empty model.");
             return;
         }
-        emap->HydrateMap(level, maxadd, 1, model, dmin, dmax, xmin, xmax, ymin, ymax, zmin, zmax);
+        Logger::log("Adding waters to map %s", targetMap->mapName.c_str());
+        float xmin, xmax, ymin, ymax, zmin, zmax;
+        targetMap->GetMapHeader()->AsuBounds(xmin, xmax, ymin, ymax, zmin, zmax);
+        targetMap->HydrateMap(level, maxadd, 1, model, dmin, dmax, xmin, xmax, ymin, ymax, zmin, zmax);
         // get the added waters
         first = first->next();
         if (first)
@@ -9945,7 +9990,7 @@ void MIGLWidget::OnFindGeomErrors()
                              "Enter the error threshold (default 6.0).\n"
                              "Differences from ideality > error_threshold*tolerance\n"
                              "will be annotated\n"
-                             "To set tolerances use Refine/Refine Options", errorlevel, 0.0, FLT_MAX, 2 &ok);
+                             "To set tolerances use Refine/Refine Options", errorlevel, 0.0, FLT_MAX, 2, &ok);
         if (!ok)
         {
             return;
@@ -9966,10 +10011,13 @@ void MIGLWidget::OnUpdateFindGeomErrors(QAction *action)
 
 void MIGLWidget::OnClearGeomAnnotations()
 {
-    Molecule *model = GetDisplaylist()->CurrentItem();
+    Molecule *model = GetDisplaylist()->GetCurrentModel();
     if (model != NULL)
     {
         model->clearGeomAnnotations();
+        Modify(true);
+        model->SetModified();
+        ReDraw();
     }
 }
 

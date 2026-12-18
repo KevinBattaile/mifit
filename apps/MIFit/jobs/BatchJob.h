@@ -2,6 +2,7 @@
 #define mifit_jobs_BatchJob_h
 
 #include <string>
+#include <QDateTime>
 #include <QLabel>
 #include <QObject>
 #include <QProcess>
@@ -27,7 +28,20 @@ public:
 
     void ShowLog();
 
+    /** Existing result/log files mentioned in the job's stdout or named <engine>_<N>.* */
+    QStringList reportedFiles() const;
+
+    /** The wrapped program's own log, or empty if none was produced */
+    QString programLogFile() const;
+
     virtual QString Info();
+
+    /**
+     * Final Rwork/Rfree reported by a refinement job, parsed from its stdout
+     * ("Final Rwork = x, Rfree = y", else "Rwork= x  Rfree= y") or, failing
+     * that, the program's own log. Returns false unless both are non-zero numbers.
+     */
+    bool finalRValues(QString &rwork, QString &rfree) const;
 
     void setProgram(const QString &program)
     {
@@ -63,8 +77,14 @@ public:
      */
     bool isSuccess()
     {
-        return process && process->exitCode() == 0;
+        return process && process->exitStatus() == QProcess::NormalExit && process->exitCode() == 0;
     }
+
+    /**
+     * returns true if the job exited cleanly but the user canceled it: the
+     * script wrote a cancel marker, or produced no output at all
+     */
+    bool isCanceled();
 
     /**
      * A unique job id
@@ -80,6 +100,12 @@ public:
     QString jobName() const
     {
         return jobName_;
+    }
+
+    /** Jobs such as reports produce no models to load; disable auto-open for them */
+    void setAutoOpenResults(bool autoOpen)
+    {
+        autoOpenResults_ = autoOpen;
     }
 
     void setJobName(const QString &jobName)
@@ -103,7 +129,8 @@ protected:
     QStringList arguments_;
     QString workingDirectory_;
     QString logFile;
-
+    QDateTime startTime_;
+    bool autoOpenResults_ = true;
     QProcess *process;
 
 protected slots:
