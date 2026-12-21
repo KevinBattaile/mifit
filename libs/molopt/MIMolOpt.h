@@ -127,6 +127,10 @@ public:
     // not these
     void SetMap(EMapBase *map)
     {
+        if (map != CurrentMap)
+        {
+            mapRms = 0.0F; // re-measured on the next real-space pass
+        }
         CurrentMap = map;
     }
 

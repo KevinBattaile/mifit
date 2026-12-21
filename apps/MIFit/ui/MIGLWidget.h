@@ -159,7 +159,6 @@ private:
     // interactive drag-to-refine during a real-space refinement session
     bool stepRefineRunning = false;
     bool realSpaceActive = false;
-    EMap *realSpaceMap = NULL;
     bool realSpaceDragging = false;
     chemlib::MIAtom *realSpaceDragAtom = NULL;
     float realSpaceDragStart[3] = {0.0F, 0.0F, 0.0F};
@@ -180,6 +179,8 @@ private:
     QAction *refineRegionAction;
     QAction *refineRealSpaceAction;
     QAction *refineRealSpaceZoneAction;
+    QAction *refineRealSpaceRangeAction;
+    QAction *clearStackAction;
     QAction *healGeometryAction;
     QAction *acceptRefineAction;
     QAction *cancelRefineAction;
@@ -245,13 +246,9 @@ private:
 public:
     virtual ~MIGLWidget();
 
-    // Map used by real-space refinement: the explicitly chosen one if it is still
-    // loaded, otherwise the first non-difference map (2Fo-Fc) with density.
+    // Map used by real-space refinement: the current map if it has density,
+    // otherwise the first non-difference map (2Fo-Fc) with density.
     EMap *realSpaceTargetMap();
-    void setRealSpaceMap(EMap *map)
-    {
-        realSpaceMap = map;
-    }
 
     // Residue-by-residue real-space refinement driven by the Step Refine dialog.
     // Returns false if it could not start (busy, refining, or no targets).
@@ -1191,15 +1188,17 @@ public slots:
     void OnRefiRange();
     /**
      * Callback for Refi/Real-Space Refine Residue(s).  Minimizes geometry energy minus map density
-     * for the top picked residue (or the range between the top two picks), then accepts the result.
+     * for the top picked residue only, leaving the session active.
      */
     void OnRefiRealSpace();
     void OnUpdateRefiRealSpace(QAction *action);
     void OnRefiRealSpaceZone();
     void OnUpdateRefiRealSpaceZone(QAction *action);
+    void OnRefiRealSpaceRange();
+    void OnUpdateRefiRealSpaceRange(QAction *action);
     void OnRefiHeal();
     void OnUpdateRefiHeal(QAction *action);
-    void realSpaceRefineSelection(bool expandByOne);
+    void realSpaceRefineSelection(bool expandByOne, bool useRange = false);
     /**
      * Callback for Refi/Refine Region.  A region is the residue plus the one before and after.
      */

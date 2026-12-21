@@ -778,7 +778,7 @@ int MIMolOpt::RefineRealSpaceImpl(int maxIterations, float blurRadius, bool useM
     {
         return 0;
     }
-    if (!CurrentMap || !CurrentMap->HasDensity())
+    if (useMap && (!CurrentMap || !CurrentMap->HasDensity()))
     {
         Logger::log("Real-space refinement needs a map with density");
         return 0;
@@ -810,7 +810,7 @@ int MIMolOpt::RefineRealSpaceImpl(int maxIterations, float blurRadius, bool useM
     {
         buildRealSpaceRestraints(index);
     }
-    if (mapRms <= 0.0F)
+    if (mapRms <= 0.0F && CurrentMap && CurrentMap->HasDensity())
     {
         // the map is scaled to rms 50; measure it rather than assume it
         mapRms = CurrentMap->CalcRMS();
