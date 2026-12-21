@@ -513,12 +513,14 @@ MIGLWidget::MIGLWidget(QWidget *parent)
     deleteAtomAction = popup_menu->addAction(tr("Delete atom"), this, SLOT(OnDeleteAtom()), QKeySequence(QKeySequence::Delete));
     popup_menu->addSeparator();
     refineRegionAction = popup_menu->addAction(tr("Refine Local Region"), this, SLOT(OnRefiRegion()));
-    refineRealSpaceAction = popup_menu->addAction(tr("Real-Space Refine Residue(s)\tCtrl+Alt+R"), this, SLOT(OnRefiRealSpace()));
+    refineRealSpaceAction = popup_menu->addAction(tr("Real-Space Refine Residue\tCtrl+Alt+R"), this, SLOT(OnRefiRealSpace()));
     refineRealSpaceZoneAction = popup_menu->addAction(tr("Real-Space Refine Zone (±1 Res)"), this, SLOT(OnRefiRealSpaceZone()));
+    refineRealSpaceRangeAction = popup_menu->addAction(tr("Real-Space Refine Range"), this, SLOT(OnRefiRealSpaceRange()));
     healGeometryAction = popup_menu->addAction(tr("Heal Geometry"), this, SLOT(OnRefiHeal()));
     acceptRefineAction = popup_menu->addAction(tr("Accept Refine"), this, SLOT(OnRefiAccept()));
     cancelRefineAction = popup_menu->addAction(tr("Cancel Refine"), this, SLOT(OnRefiCancel()));
     popup_menu->addSeparator();
+    clearStackAction = popup_menu->addAction(tr("Clear Stack"), this, SLOT(OnObjectClearstack()));
     saveAction = popup_menu->addAction(tr("Save"), this, SLOT(OnFileSave()));
     fullscreenAction = popup_menu->addAction(tr("Toggle Fullscreen"), this, SLOT(OnFullScreen()));
     fullscreenAction->setCheckable(true);
@@ -6625,15 +6627,12 @@ void MIGLWidget::refineRange()
 EMap *MIGLWidget::realSpaceTargetMap()
 {
     Displaylist *displaylist = GetDisplaylist();
-    EMap *fallback = NULL;
-    for (int i = 0; i < displaylist->MapCount(); i++)
+    EMap *current = displaylist->GetCurrentMap();
+    if (current && current->HasDensity())
     {
-        EMap *map = displaylist->GetMap(i);
-        if (map == realSpaceMap && map->HasDensity())
-        {
-            return map;
-        }
+        return current;
     }
+    EMap *fallback = NULL;
     for (int i = 0; i < displaylist->MapCount(); i++)
     {
         EMap *map = displaylist->GetMap(i);
@@ -6665,7 +6664,12 @@ void MIGLWidget::OnRefiRealSpaceZone()
     realSpaceRefineSelection(true);
 }
 
-void MIGLWidget::realSpaceRefineSelection(bool expandByOne)
+void MIGLWidget::OnRefiRealSpaceRange()
+{
+    realSpaceRefineSelection(false, true);
+}
+
+void MIGLWidget::realSpaceRefineSelection(bool expandByOne, bool useRange)
 {
     if (MIBusyManager::instance()->Busy() || MIFitGeomRefiner()->IsRefining())
     {
@@ -6686,19 +6690,18 @@ void MIGLWidget::realSpaceRefineSelection(bool expandByOne)
         return;
     }
     res2 = res1;
-    const bool singleWater = isWaterResidue(res1);
-    if (!singleWater)
+    if (useRange)
     {
         AtomStack->Peek(a2, res2, node2);
-        if (a2 && node2 == node)
+        if (!a2 || node2 != node)
         {
-            AtomStack->Pop(a2, res2, node2);
+            AtomStack->Push(a, res1, node);
+            Logger::message("Real-Space Refine Range needs 2 picks in the same molecule");
+            return;
         }
-        else
-        {
-            res2 = res1;
-        }
+        AtomStack->Pop(a2, res2, node2);
     }
+    const bool singleWater = isWaterResidue(res1);
     // A clicked water is refined alone: never expand into a range of waters
     if (expandByOne && !singleWater)
     {
@@ -6992,6 +6995,12 @@ bool MIGLWidget::runStepRefine(const StepRefineOptions &opt, StepRefineProgressB
 void MIGLWidget::OnUpdateRefiRealSpaceZone(QAction *action)
 {
     OnUpdateRefiRealSpace(action);
+}
+
+void MIGLWidget::OnUpdateRefiRealSpaceRange(QAction *action)
+{
+    action->setEnabled(AtomStack->size() > 1 && realSpaceTargetMap() != NULL
+                       && MIFitGeomRefiner()->IsRefining() != true && MIBusyManager::instance()->Busy() == false);
 }
 
 void MIGLWidget::OnRefiUndo()
@@ -11887,13 +11896,14 @@ void MIGLWidget::OnRefiHeal()
     MIFitGeomRefiner()->RegularizeGeometry();
     Modify(true);
     UpdateCurrent();
+    requestMolProbityUpdate();
     ReDraw();
     doRefresh();
 }
 
 void MIGLWidget::OnUpdateRefiHeal(QAction *action)
 {
-    action->setEnabled(MIFitGeomRefiner()->IsRefining() && realSpaceActive && MIBusyManager::instance()->Busy() == false);
+    action->setEnabled(MIFitGeomRefiner()->IsRefining() && MIBusyManager::instance()->Busy() == false);
 }
 
 void MIGLWidget::handleMouseRelease(QMouseEvent *e)
@@ -12423,7 +12433,22 @@ void MIGLWidget::OnUpdateRefiLigandFit(QAction *action)
 
 void MIGLWidget::handleKey_space(bool spaceKeyDown)
 {
-    if (MIFitGeomRefiner()->IsRefining())
+    if (MIFitGeomRefiner()->IsRefining() && realSpaceActive)
+    {
+        if (spaceKeyDown)
+        {
+            EMap *map = realSpaceTargetMap();
+            if (map)
+            {
+                MIFitGeomRefiner()->SetMap(map);
+                MIFitGeomRefiner()->RefineRealSpace(100, 0.0F, true);
+                requestMolProbityUpdate();
+                _modified = true;
+                ReDraw();
+            }
+        }
+    }
+    else if (MIFitGeomRefiner()->IsRefining())
     {
         if (spaceKeyDown) // make sure key is still down, and not a buffered keypress
         {
@@ -13567,7 +13592,9 @@ void MIGLWidget::updatePopupMenu()
     refineRegionAction->setEnabled(notEmptyStack && !isRefining && notBusy);
     refineRealSpaceAction->setEnabled(notEmptyStack && !isRefining && notBusy && realSpaceTargetMap() != NULL);
     refineRealSpaceZoneAction->setEnabled(notEmptyStack && !isRefining && notBusy && realSpaceTargetMap() != NULL);
-    healGeometryAction->setEnabled(isRefining && realSpaceActive && notBusy);
+    refineRealSpaceRangeAction->setEnabled(AtomStack->size() > 1 && !isRefining && notBusy && realSpaceTargetMap() != NULL);
+    healGeometryAction->setEnabled(isRefining && notBusy);
+    clearStackAction->setEnabled(notEmptyStack);
     acceptRefineAction->setEnabled(isRefining && notBusy);
     cancelRefineAction->setEnabled(isRefining && notBusy);
     saveAction->setEnabled(true);
